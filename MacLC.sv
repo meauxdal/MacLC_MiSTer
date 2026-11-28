@@ -89,7 +89,7 @@ module emu
 	`include "build_id.v"
 	localparam CONF_STR = {
 		"MACLC;UART57600:115200,MIDI;",
-		"S6,DSKIMG,Floppy;",
+		"S6,DSKIMGIMADC4,Floppy;",
 		"O3,Floppy Write Protect,Off,On;",
 		"SC0,IMGVHDHDA,SCSI disk (ID 0);",
 		"SC1,IMGVHDHDA,SCSI disk (ID 1);",
@@ -2726,6 +2726,7 @@ module emu
 		.wrCommitAddr(wc_commit_addr),
 		.wrSdBufAddr(wc_buf_addr), .wrSdBufData(wc_buf_data), .wrSdBufWr(wc_buf_wr),
 		.diskSides({1'b0, dsk_int_ds}),
+		.diskTags({1'b0, flp_int_tags}),
 		// The external drive never has media; 1 is "unknown", the term that
 		// never lowers the ceiling.
 		.mediaSides({1'b1, flp_int_media_ds}),
@@ -2897,7 +2898,7 @@ module emu
 	// The medium's own sidedness, sniffed at mount and held by the loader
 	// until the next one. Used directly rather than re-latched: it must
 	// survive a REMOUNT, and the geometry regs below are cleared at every one.
-	wire        flp_int_media_ds;
+	wire        flp_int_media_ds, flp_int_tags;
 	wire [63:0] flp_int_size;
 	wire  [7:0] flp_int_fmt;
 	// The read (floppy_loader) and write (floppy_sd_writer) halves of this slot
@@ -2946,6 +2947,7 @@ module emu
 		.loading(flp_int_loading), .done(flp_int_done), .size(flp_int_size),
 		.readonly(flp_int_ro), .raw_img(flp_int_raw),
 		.is_dc42(flp_int_dc42),
+		.has_tags(flp_int_tags),
 		.media_ds(flp_int_media_ds),
 		.hdr_addr(flp_hdr_addr), .hdr_data(flp_hdr_data),
 		.dc42_fmt(flp_int_fmt)

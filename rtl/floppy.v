@@ -147,6 +147,7 @@ module floppy
 	// img800k). A ceiling on sidedness, not the answer to it -- see
 	// doubleSidedDisk below.
 	input diskSides,
+	input diskTags,
 	// The MEDIUM's own sidedness, from floppy_sd.v's mount-time volume
 	// sniff. 1 = double-sided, or unknown.
 	input mediaSides,
@@ -401,6 +402,8 @@ module floppy
 
 		.side    ( driveSide ),
 		.sides   ( doubleSidedDisk ),
+		.image_tags(diskTags),
+		.image_800k(diskSides),
 		.track   ( driveTrack ),
 
 		.addr    ( gcrReadAddr ),

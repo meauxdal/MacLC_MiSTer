@@ -38,6 +38,7 @@ module floppy_loader #(parameter [63:0] REGION_WORDS = 64'h100000)
 	output reg [63:0] size,          // latched payload size (DC42 header removed)
 	output reg        readonly,      // latched at THIS slot's own mount pulse
 	output reg        raw_img,       // 1 = raw sector image (writable in stage 1)
+	output reg        has_tags,
 	output reg        is_dc42,       // 1 = a DiskCopy 4.2 image was detected
 	// ── file block 0's first 42 words, kept for the SD writer ────────────
 	// The 84-byte DC42 header is stripped from SDRAM, so it is the one part
@@ -49,7 +50,7 @@ module floppy_loader #(parameter [63:0] REGION_WORDS = 64'h100000)
 	// Sniffed from the volume header so it survives a remount; not the
 	// file's size and not the drive's.
 	output reg        media_ds,
-	output reg  [7:0] dc42_fmt       // DC42 byte 0x50: 0=400K 1=800K 2=720K 3=1440K
+	output      [7:0] dc42_fmt       // DC42 byte 0x50: 0=400K 1=800K 2=720K 3=1440K
 	                                 // a DC42's size cannot give the geometry:
 	                                 // tags trail the data, so an 800K DC42 is
 	                                 // 838400 payload bytes and matches no
@@ -89,15 +90,9 @@ module floppy_loader #(parameter [63:0] REGION_WORDS = 64'h100000)
 	reg [31:0] sec_total;         // sectors to stream (file size / 512)
 	reg [23:0] base_addr_l;
 	reg [23:0] file_word;         // word index within the FILE
-	reg        dc42;              // this image has a DiskCopy 4.2 header
-	reg        dc42_name_ok;
+	wire dc42, dc42_tags;
 	reg        old_ack;
 
-	// DC42 header words, sampled as sector 0 streams past. Tested on the RAW
-	// delivered word, not the swapped one:
-	//   word 0  byte 0  = d[7:0] : Pascal name length, 1..63
-	//   word 40 byte 80 = d[7:0] : disk-format byte (DC42 offset 0x50)
-	//   word 41         = d      : the magic, 16'h0001
 	localparam DC42_HDR_WORDS = 24'd42;   // 84 bytes
 
 	localparam [63:0] REGION_BYTES = REGION_WORDS * 64'd2;
@@ -108,6 +103,13 @@ module floppy_loader #(parameter [63:0] REGION_WORDS = 64'h100000)
 	wire [15:0] sw_data = {sd_buff_dout[7:0], sd_buff_dout[15:8]};   // byte swap,
 	// matching the old download path's `{ioctl_data[7:0], ioctl_data[15:8]}` —
 	// the read side depends on this byte order.
+
+	dc42_header disk_header (
+		.clk(clk_sys), .clear(state == S_RD && sd_lba == 0 && sd_buff_addr == 0 && sd_ack && sd_buff_wr),
+		.write_word(state == S_RD && sd_lba == 0 && sd_buff_addr < 13'd42 && sd_ack && sd_buff_wr),
+		.word_addr(sd_buff_addr[7:0]), .word_data(sd_buff_dout), .file_size(img_size_l),
+		.valid(dc42), .has_tags(dc42_tags), .disk_format(dc42_fmt), .data_bytes()
+	);
 
 	// medium sidedness sniff: 400K and 800K are the same medium, nothing on
 	// the diskette records which it is, and the file's size cannot say (a
@@ -200,20 +202,9 @@ module floppy_loader #(parameter [63:0] REGION_WORDS = 64'h100000)
 			size     <= 64'd0;
 			readonly <= 1'b0;
 			raw_img  <= 1'b0;
-			dc42     <= 1'b0;
 			is_dc42  <= 1'b0;
-			dc42_fmt <= 8'd0;
+			has_tags <= 0;
 		end else begin
-
-			// ── capture the DC42 signature as sector 0 streams in ──────────
-			if (state == S_RD && sd_buff_wr && sd_ack && sd_lba == 32'd0) begin
-				if (sd_buff_addr[7:0] == 8'd0)
-					dc42_name_ok <= (sd_buff_dout[7:0] >= 8'd1) && (sd_buff_dout[7:0] <= 8'd63);
-				else if (sd_buff_addr[7:0] == 8'd40)
-					dc42_fmt <= sd_buff_dout[7:0];      // DC42 byte 0x50
-				else if (sd_buff_addr[7:0] == 8'd41 && dc42_name_ok && sd_buff_dout == 16'h0001)
-					dc42 <= 1'b1;
-			end
 
 			case (state)
 
@@ -223,12 +214,9 @@ module floppy_loader #(parameter [63:0] REGION_WORDS = 64'h100000)
 				if (img_mounted) begin
 					readonly     <= img_readonly;
 					base_addr_l  <= base_addr;
-					dc42         <= 1'b0;
-					dc42_name_ok <= 1'b0;
-					dc42_fmt     <= 8'd0;
 					raw_img      <= 1'b0;
-					is_dc42      <= 1'b0;   // an unmount must not leave the old
-					                        // container flag standing
+					is_dc42      <= 1'b0;
+					has_tags     <= 1'b0;
 					size         <= 64'd0;
 					if (img_size != 0 && (!region_valid || img_size > REGION_BYTES + 64'd84)) begin
 						loading <= 0;
@@ -311,7 +299,7 @@ module floppy_loader #(parameter [63:0] REGION_WORDS = 64'h100000)
 				size <= 0;
 				raw_img <= 0;
 				is_dc42 <= 0;
-				dc42_fmt <= 0;
+				has_tags <= 0;
 				done <= 1;
 				state <= S_IDLE;
 			end
@@ -321,7 +309,9 @@ module floppy_loader #(parameter [63:0] REGION_WORDS = 64'h100000)
 				// is the file minus its header. raw_img gates stage-1 writes.
 				size    <= dc42 ? (img_size_l - 64'd84) : img_size_l;   // 42 words
 				raw_img <= !dc42;
+				if (dc42_tags) readonly <= 1'b1;
 				is_dc42 <= dc42;
+				has_tags <= dc42_tags;
 				loading <= 1'b0;
 				done    <= 1'b1;         // one pulse, AFTER the image is resident
 				state   <= S_IDLE;
@@ -361,11 +351,9 @@ module floppy_loader #(parameter [63:0] REGION_WORDS = 64'h100000)
 			if (img_mounted && state != S_IDLE) begin
 				readonly     <= img_readonly;
 				base_addr_l  <= base_addr;
-				dc42         <= 1'b0;
-				dc42_name_ok <= 1'b0;
-				dc42_fmt     <= 8'd0;
 				raw_img      <= 1'b0;
 				is_dc42      <= 1'b0;
+				has_tags <= 0;
 				size         <= 64'd0;
 				wr_req       <= 1'b0;
 				sd_rd        <= 1'b0;

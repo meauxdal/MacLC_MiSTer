@@ -24,7 +24,7 @@
  *   verilator --binary -j 0 -Wno-fatal -Wno-WIDTHEXPAND -Wno-WIDTHTRUNC \
  *     -Wno-WIDTHCONCAT -Wno-CASEINCOMPLETE --timescale 1ns/1ps \
  *     --Mdir ../scratch/flp/obj_remount --top-module tb_floppy_remount \
- *     tb_floppy_remount.v sim_ram.v ../rtl/floppy_sd.v
+ *     tb_floppy_remount.v sim_ram.v ../rtl/floppy_sd.v ../rtl/dc42_header.v
  *   ../scratch/flp/obj_remount/Vtb_floppy_remount
  * PASS criterion: last line "RESULT: PASS", exit 0.
  */

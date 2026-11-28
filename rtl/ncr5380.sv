@@ -613,7 +613,7 @@ module ncr5380
 	reg scsi_cd, scsi_io, scsi_msg, scsi_req;
 	reg scsi_req_bus;  // bus-visible REQ (no HPS-fetch dropouts in data phases)
 
-	always begin
+	always @* begin
 		integer i;
 		scsi_cd = 0;
 		scsi_io = 0;
@@ -1010,7 +1010,7 @@ module ncr5380
 	// (PHASE_DATA_IN=3); defaults to target 1 (the OSD-mounted disk usually
 	// lands on t1, so the idle snapshot is the real disk).
 	reg [31:0] dbg_wr_mux;
-	always begin : pscw_mux
+	always @* begin : pscw_mux
 		integer j;
 		dbg_wr_mux = target_wrstall[DEVS-1];
 		// Route whichever target is in a DATA phase — WRITE (PHASE_DATA_IN=3) or

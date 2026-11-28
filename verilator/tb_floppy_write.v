@@ -38,7 +38,7 @@
  *     tb_floppy_write.v sim_ram.v ../rtl/swim.v ../rtl/floppy.v \
  *     ../rtl/mfm_track_encoder.v ../rtl/floppy_track_encoder.v \
  *     ../rtl/floppy_track_decoder.v ../rtl/mfm_write_decoder.v \
- *     ../rtl/floppy_sd.v
+ *     ../rtl/floppy_sd.v ../rtl/dc42_header.v
  *   ../scratch/flp/obj_write/Vtb_floppy_write
  * (add the other rtl files swim.v pulls in if the link complains)
  * PASS criterion: last line "RESULT: PASS", exit 0.
@@ -247,7 +247,7 @@ swim dut (
 	.wrSdAddr(wc_addr), .wrSdData(wc_data), .wrSdReq(wc_req), .wrSdAck(wc_ack),
 	.wrCommitDone(wc_done), .wrCommitAddr(wc_commit_addr),
 	.wrSdBufAddr(), .wrSdBufData(), .wrSdBufWr(),
-	.diskSides({1'b0, ds800}),
+	.diskSides({1'b0, ds800}), .diskTags(2'b00),
 	.mediaSides({1'b1, ldr_mds & ms_en}),   // +ms=0: negative control
 	.diskMFM(2'b00), .diskHD(2'b00),
 	.diskEject(), .diskMotor(), .diskAct(),

@@ -79,6 +79,7 @@ module swim
 	input [1:0] insertDisk,
 	output [1:0] diskEject,
 	input [1:0] diskSides,
+	input [1:0] diskTags,
 	// The MEDIUM's sidedness from the mount-time volume sniff, per drive
 	// (plan Phase 6B). diskSides is the FILE's size; these are not the same
 	// question -- see rtl/floppy.v doubleSidedDisk.
@@ -346,6 +347,7 @@ module swim
 		.newByteReady(newByteReadyInt),
 		.insertDisk(insertDisk[0]),
 		.diskSides(diskSides[0]),
+		.diskTags(diskTags[0]),
 		.mediaSides(mediaSides[0]),
 		.diskEject(diskEject[0]),
 
@@ -432,6 +434,7 @@ module swim
 		.newByteReady(newByteReadyExt),
 		.insertDisk(insertDisk[1]),
 		.diskSides(diskSides[1]),
+		.diskTags(diskTags[1]),
 		.mediaSides(mediaSides[1]),
 		.diskEject(diskEject[1]),
 
