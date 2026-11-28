@@ -17,7 +17,7 @@
  * Build + run (Verilator 5.x):
  *   verilator --binary -j 0 -Wno-fatal --timescale 1ns/1ps +define+SIMULATION \
  *     -I../rtl --top-module tb_ism_sweep tb_ism_sweep.v \
- *     ../rtl/swim.v ../rtl/floppy.v ../rtl/mfm_track_encoder.v ../rtl/floppy_track_encoder.v
+ *     ../rtl/swim.v ../rtl/floppy.v ../rtl/floppy_moof.v ../rtl/mfm_track_encoder.v ../rtl/floppy_track_encoder.v
  *   ./obj_dir/Vtb_ism_sweep
  */
 
@@ -79,7 +79,7 @@ module tb_ism_sweep;
 		.driveSel(driveSel),
 		.dataOut(dataOut),
 		.insertDisk(2'b01),
-		.diskSides(2'b01), .diskTags(2'b00),
+		.diskSides(2'b01), .diskTags(2'b00), .diskMoofBytes(44'd0),
 		.mediaSides(2'b11),   // medium unknown: never lowers the ceiling
 		.diskMFM(2'b01),
 		.diskHD(2'b01),

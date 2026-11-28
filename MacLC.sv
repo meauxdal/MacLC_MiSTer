@@ -89,7 +89,7 @@ module emu
 	`include "build_id.v"
 	localparam CONF_STR = {
 		"MACLC;UART57600:115200,MIDI;",
-		"S6,DSKIMGIMADC4,Floppy;",
+		"S6,DSKIMGIMADC4MO*,Floppy;",
 		"O3,Floppy Write Protect,Off,On;",
 		"SC0,IMGVHDHDA,SCSI disk (ID 0);",
 		"SC1,IMGVHDHDA,SCSI disk (ID 1);",
@@ -2727,6 +2727,7 @@ module emu
 		.wrSdBufAddr(wc_buf_addr), .wrSdBufData(wc_buf_data), .wrSdBufWr(wc_buf_wr),
 		.diskSides({1'b0, dsk_int_ds}),
 		.diskTags({1'b0, flp_int_tags}),
+		.diskMoofBytes({22'd0, flp_int_moof ? flp_int_size[21:0] : 22'd0}),
 		// The external drive never has media; 1 is "unknown", the term that
 		// never lowers the ceiling.
 		.mediaSides({1'b1, flp_int_media_ds}),
@@ -2898,7 +2899,7 @@ module emu
 	// The medium's own sidedness, sniffed at mount and held by the loader
 	// until the next one. Used directly rather than re-latched: it must
 	// survive a REMOUNT, and the geometry regs below are cleared at every one.
-	wire        flp_int_media_ds, flp_int_tags;
+	wire        flp_int_media_ds, flp_int_tags, flp_int_moof;
 	wire [63:0] flp_int_size;
 	wire  [7:0] flp_int_fmt;
 	// The read (floppy_loader) and write (floppy_sd_writer) halves of this slot
@@ -2948,6 +2949,7 @@ module emu
 		.readonly(flp_int_ro), .raw_img(flp_int_raw),
 		.is_dc42(flp_int_dc42),
 		.has_tags(flp_int_tags),
+		.is_moof(flp_int_moof),
 		.media_ds(flp_int_media_ds),
 		.hdr_addr(flp_hdr_addr), .hdr_data(flp_hdr_data),
 		.dc42_fmt(flp_int_fmt)
@@ -3072,12 +3074,12 @@ module emu
 			// GCR (IWM path). DC42: disk_format byte (rusty-backup dc42.rs,
 			// 0x50 = 0/1/2/3 = 400G/800G/720M/1440M — authoritative and
 			// tag-agnostic). Raw: the payload size.
-			dsk_int_ds  <= flp_int_dc42 ? (flp_int_fmt == 8'd1) : (flp_int_size == 64'd819200);
-			dsk_int_ss  <= flp_int_dc42 ? (flp_int_fmt == 8'd0) : (flp_int_size == 64'd409600);
+			dsk_int_ds  <= flp_int_moof ? flp_int_media_ds : flp_int_dc42 ? (flp_int_fmt == 8'd1) : (flp_int_size == 64'd819200);
+			dsk_int_ss  <= flp_int_moof ? !flp_int_media_ds : flp_int_dc42 ? (flp_int_fmt == 8'd0) : (flp_int_size == 64'd409600);
 			// MFM (ISM path): 720K DD / 1.44MB HD
-			dsk_int_mfm <= flp_int_dc42 ? (flp_int_fmt == 8'd2 || flp_int_fmt == 8'd3)
-			                            : (flp_int_size == 64'd737280 || flp_int_size == 64'd1474560);
-			dsk_int_hd  <= flp_int_dc42 ? (flp_int_fmt == 8'd3) : (flp_int_size == 64'd1474560);
+			dsk_int_mfm <= !flp_int_moof && (flp_int_dc42 ? (flp_int_fmt == 8'd2 || flp_int_fmt == 8'd3)
+			                            : (flp_int_size == 64'd737280 || flp_int_size == 64'd1474560));
+			dsk_int_hd  <= !flp_int_moof && (flp_int_dc42 ? flp_int_fmt == 8'd3 : flp_int_size == 64'd1474560);
 		end
 
 		if(diskEject[0]) begin

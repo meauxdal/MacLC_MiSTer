@@ -119,6 +119,7 @@ module dataController_top(
 	input [1:0] insertDisk,
 	input [1:0] diskSides,
 	input [1:0] diskTags,
+	input [43:0] diskMoofBytes,
 	input [1:0] mediaSides, // the medium's own sidedness (plan Phase 6B)
 	input [1:0] diskMFM,    // disk is MFM-format (ISM path): {ext,int}
 	input [1:0] writeProtect, // 1 = this drive refuses writes: {ext,int}
@@ -974,6 +975,7 @@ module dataController_top(
 		.insertDisk(insertDisk),
 		.diskSides(diskSides),
 		.diskTags(diskTags),
+		.diskMoofBytes(diskMoofBytes),
 		.mediaSides(mediaSides),
 		.diskMFM(diskMFM),
 		.writeProtect(writeProtect),

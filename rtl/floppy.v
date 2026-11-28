@@ -148,6 +148,7 @@ module floppy
 	// doubleSidedDisk below.
 	input diskSides,
 	input diskTags,
+	input [21:0] moofBytes,
 	// The MEDIUM's own sidedness, from floppy_sd.v's mount-time volume
 	// sniff. 1 = double-sided, or unknown.
 	input mediaSides,
@@ -396,7 +397,7 @@ module floppy
 	(
 
 		.clk		( clk ),
-		.ready	( ~old_newByteReady & newByteReady ),
+		.ready	( !diskMoof && ~old_newByteReady && newByteReady ),
 
 		.rst     ( !_reset ),
 
@@ -605,7 +606,19 @@ module floppy
 `endif
 
 	// SDRAM fetch address: the MFM generator for MFM disks, else the GCR encoder.
-	assign dskReadAddr = mfm_disk ? mfmReadAddr : gcrReadAddr;
+	wire diskMoof = moofBytes != 0;
+	wire [21:0] moofAddr;
+	wire [7:0] moofData;
+	wire moofReady;
+	floppy_moof moof_player (
+		.clk(clk), .cep(cep),
+		.active(_reset && diskMoof && insertDisk && !driveRegs[`DRIVE_REG_CSTIN]),
+		.spinning(motor), .track(driveTrack), .side(driveSide && doubleSidedDisk),
+		.image_bytes(moofBytes), .addr(moofAddr), .slot_busy(dskReadAck || dskReadAckD),
+		.rd_ack(dskReadAckD), .rd_data(dskReadData),
+		.data(moofData), .valid(moofReady)
+	);
+	assign dskReadAddr = diskMoof ? moofAddr : (mfm_disk ? mfmReadAddr : gcrReadAddr);
 
 	// MFM index sense. On a SuperDrive with an MFM disk, sense regs 0x4/0xC
 	// (RdData0/1) read the index: 1 with motor off / no disk, else !idx (MAME
@@ -653,7 +666,12 @@ module floppy
 		else begin			
 			if(cep) begin
 			// at time 0, latch a new byte and advance the drive head
-			if (diskDataByteTimer == 0 && readyToAdvanceHead && diskImageData != 0) begin
+			if (diskMoof) begin
+				newByteReady <= moofReady;
+				if (moofReady) diskDataIn <= moofData;
+				diskImageData <= 0;
+				diskDataByteTimer <= 0;
+			end else if (diskDataByteTimer == 0 && readyToAdvanceHead && diskImageData != 0) begin
 				diskDataIn <= diskImageData;
 				newByteReady <= 1;
 				diskDataByteTimer <= 1;  // make timer run again

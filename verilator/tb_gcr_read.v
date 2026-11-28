@@ -42,7 +42,7 @@
  * Build + run (Verilator 5.x, from verilator/):
  *   verilator --binary -j 0 -Wno-fatal --timescale 1ns/1ps +define+SIMULATION \
  *     -I../rtl --Mdir /tmp/obj_gcr --top-module tb_gcr_read tb_gcr_read.v \
- *     ../rtl/swim.v ../rtl/floppy.v ../rtl/mfm_track_encoder.v \
+ *     ../rtl/swim.v ../rtl/floppy.v ../rtl/floppy_moof.v ../rtl/mfm_track_encoder.v \
  *     ../rtl/floppy_track_encoder.v
  *   /tmp/obj_gcr/Vtb_gcr_read +pollgap=40 > gcr_stream.txt
  *   python ../scripts/gcr_census.py gcr_stream.txt
@@ -116,7 +116,7 @@ module tb_gcr_read;
 		.insertDisk(2'b01),      // internal drive: disk in
 		.diskEject(),
 		.mediaSides(2'b11),         // medium unknown: never lowers the ceiling
-		.diskSides({1'b0, tb_ds}), .diskTags(2'b00),  // 1 = double-sided 800K, 0 = 400K (+ds=0)
+		.diskSides({1'b0, tb_ds}), .diskTags(2'b00), .diskMoofBytes(44'd0),  // 1 = double-sided 800K, 0 = 400K (+ds=0)
 		.diskMFM(2'b00),         // GCR disk -> IWM path
 		.diskHD(2'b00),
 		.diskMotor(), .diskAct(),

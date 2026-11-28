@@ -83,6 +83,7 @@ V_SRC = \
 	$(RTL)/v8_clocks.sv \
 	$(RTL)/swim.v \
 	$(RTL)/floppy.v \
+	$(RTL)/floppy_moof.v \
 	$(RTL)/floppy_track_encoder.v \
 	$(RTL)/mfm_track_encoder.v \
 	$(RTL)/scsi.v \

@@ -39,6 +39,7 @@ module floppy_loader #(parameter [63:0] REGION_WORDS = 64'h100000)
 	output reg        readonly,      // latched at THIS slot's own mount pulse
 	output reg        raw_img,       // 1 = raw sector image (writable in stage 1)
 	output reg        has_tags,
+	output reg        is_moof,
 	output reg        is_dc42,       // 1 = a DiskCopy 4.2 image was detected
 	// ── file block 0's first 42 words, kept for the SD writer ────────────
 	// The 84-byte DC42 header is stripped from SDRAM, so it is the one part
@@ -109,6 +110,15 @@ module floppy_loader #(parameter [63:0] REGION_WORDS = 64'h100000)
 		.write_word(state == S_RD && sd_lba == 0 && sd_buff_addr < 13'd42 && sd_ack && sd_buff_wr),
 		.word_addr(sd_buff_addr[7:0]), .word_data(sd_buff_dout), .file_size(img_size_l),
 		.valid(dc42), .has_tags(dc42_tags), .disk_format(dc42_fmt), .data_bytes()
+	);
+
+	wire moof_sig, moof_valid, moof_ds;
+	wire header_wr = state == S_RD && sd_lba == 0 && sd_ack && sd_buff_wr;
+	moof_header moof_info (
+		.clk(clk_sys), .clear(reset || (header_wr && sd_buff_addr == 0)),
+		.write_word(header_wr && sd_buff_addr < 13'd11),
+		.word_addr(sd_buff_addr[7:0]), .word_data(sd_buff_dout), .file_size(img_size_l),
+		.signature(moof_sig), .valid(moof_valid), .double_sided(moof_ds)
 	);
 
 	// medium sidedness sniff: 400K and 800K are the same medium, nothing on
@@ -186,7 +196,7 @@ module floppy_loader #(parameter [63:0] REGION_WORDS = 64'h100000)
 	always @(posedge clk_sys) begin
 		if (reset) media_ds <= 1'b1;
 		else if (state == S_DONE)
-			media_ds <= !mdb_ok || (vol_blocks > SIDEDNESS_THRESHOLD);
+			media_ds <= moof_valid ? moof_ds : (!mdb_ok || vol_blocks > SIDEDNESS_THRESHOLD);
 	end
 
 	always @(posedge clk_sys) begin
@@ -204,6 +214,7 @@ module floppy_loader #(parameter [63:0] REGION_WORDS = 64'h100000)
 			raw_img  <= 1'b0;
 			is_dc42  <= 1'b0;
 			has_tags <= 0;
+			is_moof <= 1'b0;
 		end else begin
 
 			case (state)
@@ -217,6 +228,7 @@ module floppy_loader #(parameter [63:0] REGION_WORDS = 64'h100000)
 					raw_img      <= 1'b0;
 					is_dc42      <= 1'b0;
 					has_tags     <= 1'b0;
+					is_moof <= 1'b0;
 					size         <= 64'd0;
 					if (img_size != 0 && (!region_valid || img_size > REGION_BYTES + 64'd84)) begin
 						loading <= 0;
@@ -300,6 +312,7 @@ module floppy_loader #(parameter [63:0] REGION_WORDS = 64'h100000)
 				raw_img <= 0;
 				is_dc42 <= 0;
 				has_tags <= 0;
+				is_moof <= 1'b0;
 				done <= 1;
 				state <= S_IDLE;
 			end
@@ -307,11 +320,12 @@ module floppy_loader #(parameter [63:0] REGION_WORDS = 64'h100000)
 			S_DONE: begin
 				// Publish the payload size the guest should see: for DC42 that
 				// is the file minus its header. raw_img gates stage-1 writes.
-				size    <= dc42 ? (img_size_l - 64'd84) : img_size_l;   // 42 words
-				raw_img <= !dc42;
-				if (dc42_tags) readonly <= 1'b1;
+				size    <= moof_sig && !moof_valid ? 64'd0 : (dc42 ? img_size_l - 64'd84 : img_size_l);   // 42 words
+				raw_img <= !dc42 && !moof_sig;
+				if (dc42_tags || moof_valid) readonly <= 1'b1;
 				is_dc42 <= dc42;
 				has_tags <= dc42_tags;
+				is_moof <= moof_valid;
 				loading <= 1'b0;
 				done    <= 1'b1;         // one pulse, AFTER the image is resident
 				state   <= S_IDLE;
@@ -354,6 +368,7 @@ module floppy_loader #(parameter [63:0] REGION_WORDS = 64'h100000)
 				raw_img      <= 1'b0;
 				is_dc42      <= 1'b0;
 				has_tags <= 0;
+				is_moof <= 1'b0;
 				size         <= 64'd0;
 				wr_req       <= 1'b0;
 				sd_rd        <= 1'b0;
