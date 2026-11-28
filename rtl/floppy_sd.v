@@ -40,6 +40,7 @@ module floppy_loader #(parameter [63:0] REGION_WORDS = 64'h100000)
 	output reg        raw_img,       // 1 = raw sector image (writable in stage 1)
 	output reg        has_tags,
 	output reg        is_moof,
+	output reg        moof_hd,
 	output reg        is_dc42,       // 1 = a DiskCopy 4.2 image was detected
 	// ── file block 0's first 42 words, kept for the SD writer ────────────
 	// The 84-byte DC42 header is stripped from SDRAM, so it is the one part
@@ -112,13 +113,13 @@ module floppy_loader #(parameter [63:0] REGION_WORDS = 64'h100000)
 		.valid(dc42), .has_tags(dc42_tags), .disk_format(dc42_fmt), .data_bytes()
 	);
 
-	wire moof_sig, moof_valid, moof_ds;
+	wire moof_sig, moof_valid, moof_ds, moof_hd_header;
 	wire header_wr = state == S_RD && sd_lba == 0 && sd_ack && sd_buff_wr;
 	moof_header moof_info (
 		.clk(clk_sys), .clear(reset || (header_wr && sd_buff_addr == 0)),
 		.write_word(header_wr && sd_buff_addr < 13'd11),
 		.word_addr(sd_buff_addr[7:0]), .word_data(sd_buff_dout), .file_size(img_size_l),
-		.signature(moof_sig), .valid(moof_valid), .double_sided(moof_ds)
+		.signature(moof_sig), .valid(moof_valid), .double_sided(moof_ds), .hd_mfm(moof_hd_header)
 	);
 
 	// medium sidedness sniff: 400K and 800K are the same medium, nothing on
@@ -215,6 +216,7 @@ module floppy_loader #(parameter [63:0] REGION_WORDS = 64'h100000)
 			is_dc42  <= 1'b0;
 			has_tags <= 0;
 			is_moof <= 1'b0;
+			moof_hd <= 1'b0;
 		end else begin
 
 			case (state)
@@ -229,6 +231,7 @@ module floppy_loader #(parameter [63:0] REGION_WORDS = 64'h100000)
 					is_dc42      <= 1'b0;
 					has_tags     <= 1'b0;
 					is_moof <= 1'b0;
+					moof_hd <= 1'b0;
 					size         <= 64'd0;
 					if (img_size != 0 && (!region_valid || img_size > REGION_BYTES + 64'd84)) begin
 						loading <= 0;
@@ -313,6 +316,7 @@ module floppy_loader #(parameter [63:0] REGION_WORDS = 64'h100000)
 				is_dc42 <= 0;
 				has_tags <= 0;
 				is_moof <= 1'b0;
+				moof_hd <= 1'b0;
 				done <= 1;
 				state <= S_IDLE;
 			end
@@ -326,6 +330,7 @@ module floppy_loader #(parameter [63:0] REGION_WORDS = 64'h100000)
 				is_dc42 <= dc42;
 				has_tags <= dc42_tags;
 				is_moof <= moof_valid;
+				moof_hd <= moof_valid && moof_hd_header;
 				loading <= 1'b0;
 				done    <= 1'b1;         // one pulse, AFTER the image is resident
 				state   <= S_IDLE;
@@ -369,6 +374,7 @@ module floppy_loader #(parameter [63:0] REGION_WORDS = 64'h100000)
 				is_dc42      <= 1'b0;
 				has_tags <= 0;
 				is_moof <= 1'b0;
+				moof_hd <= 1'b0;
 				size         <= 64'd0;
 				wr_req       <= 1'b0;
 				sd_rd        <= 1'b0;

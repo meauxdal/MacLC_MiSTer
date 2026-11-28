@@ -247,7 +247,7 @@ swim dut (
 	.wrSdAddr(wc_addr), .wrSdData(wc_data), .wrSdReq(wc_req), .wrSdAck(wc_ack),
 	.wrCommitDone(wc_done), .wrCommitAddr(wc_commit_addr),
 	.wrSdBufAddr(), .wrSdBufData(), .wrSdBufWr(),
-	.diskSides({1'b0, ds800}), .diskTags(2'b00), .diskMoofBytes(44'd0),
+	.diskSides({1'b0, ds800}), .diskTags(2'b00), .diskMoofBytes(46'd0),
 	.mediaSides({1'b1, ldr_mds & ms_en}),   // +ms=0: negative control
 	.diskMFM(2'b00), .diskHD(2'b00),
 	.diskEject(), .diskMotor(), .diskAct(),

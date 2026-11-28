@@ -6,13 +6,17 @@ module floppy_moof (
     input             spinning,
     input       [6:0] track,
     input             side,
-    input      [21:0] image_bytes,
+    input      [22:0] image_bytes,
+    input             hd_mfm,
     output reg [21:0] addr,
     input             slot_busy,
     input             rd_ack,
     input       [7:0] rd_data,
     output reg  [7:0] data,
-    output reg        valid
+    output reg        valid,
+    output            index,
+    output reg        mark,
+    output reg        crc_zero
 );
 
 localparam IDLE = 4'd0, TIMING = 4'd1, MAP = 4'd2,
@@ -40,6 +44,32 @@ wire [16:0] next_index = ({bit_index[19:3] + 17'd1, 3'b000} >= bit_count)
 wire [22:0] track_end = {1'b0, track_base} + (({3'd0, bit_count} + 23'd7) >> 3);
 wire [7:0] shifted = {shift, current_byte[3'd7 - bit_index[2:0]]};
 
+reg [14:0] mfm_shift;
+reg [3:0] mfm_phase;
+reg mfm_aligned, last_mark;
+reg [15:0] mfm_crc;
+wire [15:0] mfm_word = {mfm_shift, shifted[0]};
+wire mfm_mark = mfm_word == 16'h4489;
+wire mfm_sync = mfm_mark || mfm_word == 16'h5224;
+wire [7:0] mfm_data = {mfm_word[14], mfm_word[12], mfm_word[10], mfm_word[8],
+                       mfm_word[6], mfm_word[4], mfm_word[2], mfm_word[0]};
+wire mfm_byte = mfm_aligned && mfm_phase == 4'd15;
+wire [15:0] mfm_crc_seed = mfm_mark && !last_mark ? 16'hffff : mfm_crc;
+assign index = active && spinning && hd_mfm && state == PLAY && !seek &&
+               bit_index < 20'd2048;
+
+function [15:0] crc16(input [15:0] seed, input [7:0] byte_data);
+    reg [15:0] crc;
+    integer n;
+    begin
+        crc = seed;
+        for (n = 7; n >= 0; n = n-1)
+            crc = (crc << 1) ^ ((crc[15] ^ byte_data[n]) ? 16'h1021 : 16'd0);
+        crc16 = crc;
+    end
+endfunction
+wire [15:0] mfm_crc_next = crc16(mfm_crc_seed, mfm_data);
+
 task issue(input [21:0] byte_addr);
     begin
         addr <= byte_addr;
@@ -64,6 +94,13 @@ always @(posedge clk) begin
         shift <= 0;
         valid <= 0;
         data <= 0;
+        mark <= 0;
+        crc_zero <= 0;
+        mfm_shift <= 0;
+        mfm_phase <= 0;
+        mfm_aligned <= 0;
+        last_mark <= 0;
+        mfm_crc <= 16'hffff;
         next_valid <= 0;
         fetch_next <= 0;
     end else if (cep) begin
@@ -81,6 +118,11 @@ always @(posedge clk) begin
             current_track <= track;
             current_side <= side;
             shift <= 0;
+            mfm_shift <= 0;
+            mfm_phase <= 0;
+            mfm_aligned <= 0;
+            last_mark <= 0;
+            mfm_crc <= 16'hffff;
             seek <= 1;
         end else if (seek && !rd_pending) begin
             // Retire the previous track's fetch before reusing the port.
@@ -135,7 +177,7 @@ always @(posedge clk) begin
                 BITS_TOP: if (rd_valid) state <= rd_byte == 0 ? CHECK_TRACK : BLANK;
                 CHECK_TRACK: begin
                     if (bit_count == 0 || start_block < 16'd3 ||
-                        start_block >= 16'd4096 || track_end > {1'b0, image_bytes})
+                        start_block >= 16'd8192 || track_end > image_bytes)
                         state <= BLANK;
                     else begin
                         // Preserve the head position when it fits the new track.
@@ -165,12 +207,26 @@ always @(posedge clk) begin
                         if (cell_ticks != timing - 8'd1)
                             cell_ticks <= cell_ticks + 8'd1;
                         else if (!at_boundary || next_valid) begin
-                            // GCR self-synchronizes when a one reaches the high bit.
-                            // Extra zero cells between sync bytes are retained.
-                            shift <= shifted[7] ? 7'd0 : shifted[6:0];
-                            if (shifted[7]) begin
-                                data <= shifted;
-                                valid <= 1;
+                            if (hd_mfm) begin
+                                mfm_shift <= mfm_word[14:0];
+                                mfm_phase <= mfm_phase + 1'b1;
+                                if (mfm_sync || mfm_byte) begin
+                                    data <= mfm_data;
+                                    valid <= 1;
+                                    mark <= mfm_mark;
+                                    crc_zero <= !mfm_sync && mfm_crc_next == 0;
+                                    mfm_phase <= 0;
+                                    mfm_aligned <= 1;
+                                    last_mark <= mfm_mark;
+                                    mfm_crc <= mfm_crc_next;
+                                end
+                            end else begin
+                                // The first one reaching the high bit frames a GCR byte.
+                                shift <= shifted[7] ? 7'd0 : shifted[6:0];
+                                if (shifted[7]) begin
+                                    data <= shifted;
+                                    valid <= 1;
+                                end
                             end
                             cell_ticks <= 0;
                             bit_index <= at_end ? 20'd0 : advanced_bit;
@@ -199,7 +255,8 @@ module moof_header (
     input      [63:0] file_size,
     output            signature,
     output            valid,
-    output            double_sided
+    output            double_sided,
+    output            hd_mfm
 );
 reg [3:0] magic;
 reg [7:0] disk_type;
@@ -220,7 +277,8 @@ always @(posedge clk) begin
     end
 end
 assign signature = &magic;
-assign double_sided = disk_type == 8'd2;
+assign hd_mfm = disk_type == 8'd3;
+assign double_sided = disk_type == 8'd2 || hd_mfm;
 assign valid = signature && (disk_type == 8'd1 || double_sided) &&
-               file_size >= 64'd1536 && file_size <= 64'd2097152;
+               file_size >= 64'd1536 && file_size <= 64'd4194304;
 endmodule

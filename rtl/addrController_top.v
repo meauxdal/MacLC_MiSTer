@@ -163,8 +163,7 @@ module addrController_top(
 	//   $100000-$4FFFFF  SIMM RAM (up to 8MB)
 	//   $500000-$53FFFF  ROM (512KB)
 	//   $580000-$5BFFFF  VRAM (512KB)
-	//   $600000-$6FFFFF  Floppy disk image 1 (2MB)
-	//   $700000-$7FFFFF  Floppy disk image 2 (2MB)
+	//   $600000-$7FFFFF  Internal floppy image (4 MiB)
 	// ============================================================
 
 	// Decode SIMM size from the PHYSICAL config, NOT the ROM-written register.
