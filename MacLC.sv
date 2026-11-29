@@ -70,15 +70,7 @@ module emu
 		.VGA_DE_IN(VGA_DE),
 		.VGA_DE(),
 
-		// "Original" aspect = true 4:3. Both LC monitor modes are 4:3
-		// (640x480 VGA, monitor ID 6, and 512x384 12" RGB, monitor ID 2).
-		// The previous 256:171 (1.497:1) was the Mac PLUS 512x342 screen,
-		// inherited at the initial import — besides drawing ~12% too wide,
-		// it OVERFLOWED integer scaling on 5:4/4:3 panels (V-Integer at
-		// 1280x1024 requested 960*256/171 = 1437 px on a 1280 px panel →
-		// blank screen; sys/video_freak.sv V-Integer emits htarget itself).
-		// Offline gate: scripts/aspect_check.py (models video_scale_int).
-		// Do NOT "restore" 256:171 for any monitor mode.
+		// Both LC monitor modes are 4:3 (640x480 and 512x384)
 		.ARX((!ar) ? 12'd4 : (ar - 1'd1)),
 		.ARY((!ar) ? 12'd3 : 12'd0),
 		.CROP_SIZE(0),
@@ -89,84 +81,82 @@ module emu
 	`include "build_id.v"
 	localparam CONF_STR = {
 		"MACLC;UART57600:115200,MIDI;",
-		"S6,DSKIMGIMADC4MO*,Floppy;",
+		"S6,DSKIM*DC*MO*,3.5 Floppy;",
 		"O3,Floppy Write Protect,Off,On;",
+		"-;",
 		"SC0,IMGVHDHDA,SCSI disk (ID 0);",
 		"SC1,IMGVHDHDA,SCSI disk (ID 1);",
 `ifndef MACLC_NO_CDROM
+		"-;",
 		"SC4,ISOTO*CUEBINCHD,CD-ROM (ID 3);",
 `endif
-		// IIe card 5.25 drives are slots 8 and 9 (see THE MOUNT WORD).
-		"S8,WOZ,IIe 5.25 drive 1;",
-		"S9,WOZ,IIe 5.25 drive 2;",
+		// IIe card 5.25 drives are slots 8 and 9 (needs updated Main)
+		"-;",
+		"S8,WOZ,IIe 5.25 Drive 1;",
+		"S9,WOZ,IIe 5.25 Drive 2;",
 		"-;",
 		"O4,Memory,2 MB,10 MB;",
-`ifndef MACLC_NO_ETHERNET
-		"o45,Network interface,eth0,tap0,macvlan,eth1;",
-`endif
 		"-;",
-		"P2,Video;",
-`ifndef MACLC_NO_MT32PI
-		"P5,Audio;",
-`endif
-		"P3,Apple IIe Card;",
-		"P4,Advanced;",
-		"-;",
-		"h0-,Changes pending;",
-		"R0,Apply and reset;",
 
-		// Aspect ratio and scale only steer the scaler, so they act at once.
-		"P2OA,Monitor,640x480 VGA,512x384 12-inch;",
+		// Submenu headers go in page order
+		// Aspect ratio and scale apply immediately
+		"P2,Audio & Video;",
+		"P2-;",
+		"P2OA,Monitor,640x480,512x384;",
 `ifdef MAC_TV525
 		"P2O12,Deflicker,Strong,Mild,Off;",
 `endif
 		"P2O78,Aspect ratio,Original,Full Screen,[ARC1],[ARC2];",
 		"P2OCD,Scale,Normal,V-Integer,Narrower HV-Integer,Wider HV-Integer;",
-
 `ifndef MACLC_NO_MT32PI
-		"P5-,MT32-pi;",
-		"P5OO,Use MT32-pi,Yes,No;",
-		"H1P5OQ,Synthesizer,Munt,FluidSynth;",
-		"h1P5-;",
-		"H2P5ORS,Munt ROM,MT-32 v1,MT-32 v2,CM-32L;",
-		"H3P5OTV,SoundFont,0,1,2,3,4,5,6,7;",
-		"h1P5-;",
-		"H1P5OMN,Show info,No,Yes,LCD-On,LCD-Auto;",
-		"h1P5-;",
+		"P2-;",
+		"P2-,MT32-pi;",
+		"P2OO,Use MT32-pi,Yes,No;",
+		"H1P2OQ,Synthesizer,Munt,FluidSynth;",
+		"h1P2-;",
+		"H2P2ORS,Munt ROM,MT-32 v1,MT-32 v2,CM-32L;",
+		"H3P2OTV,SoundFont,0,1,2,3,4,5,6,7;",
+		"h1P2-;",
+		"H1P2OMN,Show info,No,Yes,LCD-On,LCD-Auto;",
+		"h1P2-;",
 `endif
 
-		// IIe options sit on bits the release leaves free: buttons 15-17
-		// (osd_chord), ROM mapping 20, trial overlay 9. The drives are
-		// top-level loaders.
-		"P3RF,Control-Reset;",
-		"P3RG,Restart (Ctrl-Cmd-Reset);",
-		"P3RH,Option Panel (Quit IIe);",
+		"P3,Apple IIe Card;",
+		"P3-;",
+		"P3RF,Warm Reset (Ctrl-Reset);",
+		"P3RG,Restart IIe (Ctrl-Cmd-Reset);",
+		"P3RH,Option Panel (Ctrl-Cmd-Esc);",
 		"P3-;",
 		"P3OK,ROM mapping,Automatic,Runtime;",
 `ifdef USE_IIE_OVERLAY
 		"P3O9,Trial overlay,On,Off;",
 `endif
 
-		// Bit 14 (the old Floppy writes option) is retired: Floppy Write
-		// Protect replaced it with the opposite default, so it must not be
-		// reused while saved .CFG files may still hold it set.
+		"P4,Advanced;",
+		"P4-;",
+		// Bit 14 retired (old Floppy writes): bump version if reusing
 		"P4F0,ROM,Load ROM;",
+		"P4-;",
 		"P4SC2,NVR,PRAM image;",
 		"P4R6,Clear PRAM and reset;",
 		"P4R5,Interrupt (NMI);",
-		"P4-;",
 `ifndef MACLC_NO_CDROM
+		"P4-;",
 		"P4OI,CD-ROM drive,Enabled,Disabled;",
-		"P4-;",
 `endif
-		// Ethernet defaults OFF: with an older ethernet Main a card-ON boot
-		// hangs. ena_osd below is the matching un-inverted cfg[19].
+		// Ethernet defaults OFF (hangs core with old user Main)
 `ifndef MACLC_NO_ETHERNET
-		"P4OJ,Ethernet,Off,On;",
-		"P4o03,MAC suffix,0,1,2,3,4,5,6,7,8,9,A,B,C,D,E,F;",
 		"P4-;",
+		"P4OJ,Ethernet,Off,On;",
+		"P4o45,Network interface,eth0,tap0,macvlan,eth1;",
+		"P4o03,MAC suffix,0,1,2,3,4,5,6,7,8,9,A,B,C,D,E,F;",
 `endif
+		"P4-;",
 		"P4OL,Swap Alt/Win keys,No,Yes;",
+
+		"-;",
+		"h0-,Changes pending;",
+		"R0,Apply and reset;",
 `ifndef MACLC_NO_MT32PI
 		"I,",
 		"MT32-pi: SoundFont #0,",
