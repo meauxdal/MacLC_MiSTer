@@ -59,13 +59,16 @@ module tb_iwm_backend;
         begin
             base = sd_lba[32 * k +: 32] * 512;
             reading = sd_rd[k];
+            // Main reads the count with the request status, well after sd_rd
+            // rises; sampling it on the rising edge races the controller's
+            // state change and sees a stale count.
+            repeat (40) @(posedge clk);
             blocks = reading ? sd_blk_cnt[6 * k +: 6] + 1 : 1;
             if (short_blocks > 0 && blocks > short_blocks) blocks = short_blocks;
             if (reading) begin
                 requests = requests + 1;
                 if (blocks > max_blocks) max_blocks = blocks;
             end
-            repeat (40) @(posedge clk);
             sd_ack[k] <= 1;
             for (i = 0; i < 256 * blocks; i = i + 1) begin
                 sd_buff_addr <= i;
