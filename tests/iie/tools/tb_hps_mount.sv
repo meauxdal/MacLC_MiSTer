@@ -58,8 +58,8 @@ module tb_hps_mount;
     genvar g;
     generate
         for (g = 0; g < VDNUM; g = g + 1) begin : idle_slots
-            assign sd_blk_cnt[g] = 0;
             if (g != SLOT && g != SLOT + 1) begin : other
+                assign sd_blk_cnt[g] = 0;
                 assign sd_lba[g] = 0;
                 assign sd_buff_din[g] = 0;
                 assign sd_rd[g] = 0;
@@ -88,13 +88,16 @@ module tb_hps_mount;
     reg cold_reset = 1;
     wire [11:0] drive;
     wire [127:0] debug;
+    wire [11:0] iie_blk_cnt;
+    assign sd_blk_cnt[SLOT] = iie_blk_cnt[5:0];
+    assign sd_blk_cnt[SLOT + 1] = iie_blk_cnt[11:6];
     card_iwm_backend iie_drive (
         .clk(clk), .cold_reset(cold_reset), .control(23'd0), .drive(drive),
         .write_protect(1'b1), .active(), .debug(debug),
         .sd_lba({sd_lba[SLOT + 1], sd_lba[SLOT]}),
         .sd_rd(sd_rd[SLOT + 1:SLOT]), .sd_wr(sd_wr[SLOT + 1:SLOT]),
-        .sd_ack(sd_ack[SLOT + 1:SLOT]), .sd_buff_addr(sd_buff_addr[7:0]),
-        .sd_buff_dout(sd_buff_dout),
+        .sd_ack(sd_ack[SLOT + 1:SLOT]), .sd_buff_addr(sd_buff_addr),
+        .sd_buff_dout(sd_buff_dout), .sd_blk_cnt(iie_blk_cnt),
         .sd_buff_din({sd_buff_din[SLOT + 1], sd_buff_din[SLOT]}),
         .sd_buff_wr(sd_buff_wr), .img_mounted(img_mounted[SLOT + 1:SLOT]),
         .img_readonly(img_readonly), .img_size(img_size)
@@ -154,6 +157,7 @@ module tb_hps_mount;
     task automatic poll_and_serve;
         reg [15:0] st, lo, hi;
         reg [3:0] n;
+        integer blks;
         reg [31:0] lba;
         integer i, base;
         begin
@@ -165,6 +169,7 @@ module tb_hps_mount;
             disable_io();
             polls = polls + 1;
             n = st[5:2];
+            blks = st[14:9] + 1;
             lba = {hi, lo};
             if (st[15] && st[0]) begin
                 if (n != SLOT) unserved = unserved + 1;
@@ -172,13 +177,13 @@ module tb_hps_mount;
                     base = lba * 512;
                     enable_io();
                     spi_w({4'h0, n, 8'h17}, q);
-                    for (i = 0; i < 256; i = i + 1) begin
+                    for (i = 0; i < 256 * blks; i = i + 1) begin
                         if (base + 2 * i + 1 < image_bytes)
                             spi_w({image[base + 2 * i + 1], image[base + 2 * i]}, q);
                         else spi_w(16'd0, q);
                     end
                     disable_io();
-                    reads = reads + 1;
+                    reads = reads + blks;
                 end
             end
         end

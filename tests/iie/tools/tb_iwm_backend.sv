@@ -3,6 +3,8 @@
 // read loop; nibble captures are decoded by check_iwm_backend.py.
 // +drive2 runs the sequence on drive 2 with both drives mounted, then checks
 // that drive 1's image, head and track RAM were left alone.
+// Reads honour sd_blk_cnt as Main does; +short=<n> answers at most n blocks
+// per request, as Main may near the end of a file or a converted image.
 module tb_iwm_backend;
     localparam integer IMAGE_BYTES = 1536 + 35 * 13 * 512;
     localparam integer CAPTURE = 7500;
@@ -21,15 +23,16 @@ module tb_iwm_backend;
     wire [1:0] sd_rd, sd_wr;
     reg [1:0] sd_ack = 0, img_mounted = 0;
     reg sd_buff_wr = 0;
-    reg [7:0] sd_buff_addr = 0;
+    reg [12:0] sd_buff_addr = 0;
     reg [15:0] sd_buff_dout = 0;
     wire [31:0] sd_buff_din;
+    wire [11:0] sd_blk_cnt;
 
     card_iwm_backend #(.HOLD_TICKS(143182)) dut (
         .clk(clk), .cold_reset(cold_reset), .control(control), .drive(drive),
         .write_protect(1'b0), .active(),
         .sd_lba(sd_lba), .sd_rd(sd_rd), .sd_wr(sd_wr), .sd_ack(sd_ack),
-        .sd_buff_addr(sd_buff_addr), .sd_buff_dout(sd_buff_dout), .sd_buff_din(sd_buff_din),
+        .sd_buff_addr(sd_buff_addr), .sd_buff_dout(sd_buff_dout), .sd_buff_din(sd_buff_din), .sd_blk_cnt(sd_blk_cnt),
         .sd_buff_wr(sd_buff_wr), .img_mounted(img_mounted), .img_readonly(1'b0),
         .img_size(64'(IMAGE_BYTES))
     );
@@ -37,24 +40,34 @@ module tb_iwm_backend;
     // One image per hps_io slot; the active drive's slot is `slot`.
     reg [7:0] image0 [0:IMAGE_BYTES-1];
     reg [7:0] image1 [0:IMAGE_BYTES-1];
+    // reads/writes count blocks; requests and max_blocks count read requests.
     integer reads [0:1], writes [0:1];
+    integer requests = 0, max_blocks = 0, short_blocks = 0;
     integer slot = 0;
     initial begin
         reads[0] = 0; reads[1] = 0; writes[0] = 0; writes[1] = 0;
+        if (!$value$plusargs("short=%d", short_blocks)) short_blocks = 0;
     end
 
-    // hps_io block transfer: one word per strobe, low byte even. The buffer
+    // hps_io block transfer: one word per strobe, low byte even, the address
+    // running on through [12:8] across the blocks of a request. The buffer
     // is shared, so one slot is served at a time.
     task automatic serve(input integer k);
-        integer i, base;
+        integer i, base, blocks;
         reg reading;
         reg [15:0] word;
         begin
             base = sd_lba[32 * k +: 32] * 512;
             reading = sd_rd[k];
+            blocks = reading ? sd_blk_cnt[6 * k +: 6] + 1 : 1;
+            if (short_blocks > 0 && blocks > short_blocks) blocks = short_blocks;
+            if (reading) begin
+                requests = requests + 1;
+                if (blocks > max_blocks) max_blocks = blocks;
+            end
             repeat (40) @(posedge clk);
             sd_ack[k] <= 1;
-            for (i = 0; i < 256; i = i + 1) begin
+            for (i = 0; i < 256 * blocks; i = i + 1) begin
                 sd_buff_addr <= i;
                 if (reading) begin
                     if (k == 0) sd_buff_dout <= {image0[base + 2 * i + 1], image0[base + 2 * i]};
@@ -69,7 +82,7 @@ module tb_iwm_backend;
                     else {image1[base + 2 * i + 1], image1[base + 2 * i]} = word;
                 end
             end
-            if (reading) reads[k] = reads[k] + 1;
+            if (reading) reads[k] = reads[k] + blocks;
             else writes[k] = writes[k] + 1;
             @(posedge clk) sd_ack[k] <= 0;
             wait (!sd_rd[k] && !sd_wr[k]);
@@ -204,6 +217,7 @@ module tb_iwm_backend;
             $fwrite(fd, "OTHER %0d %0d QTRACK %0d RELOADED %0d\n", reads[0], writes[0],
                     dut.qtrack_n[0], reads[0] - reads_before);
         end
+        $fwrite(fd, "REQUESTS %0d MAXBLOCKS %0d\n", requests, max_blocks);
         $fclose(fd);
         $display("DONE");
         $finish;

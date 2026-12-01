@@ -33,9 +33,10 @@ module card_iwm_backend #(
     output wire [1:0] sd_rd,
     output wire [1:0] sd_wr,
     input wire [1:0] sd_ack,
-    input wire [7:0] sd_buff_addr,
+    input wire [12:0] sd_buff_addr, // [12:8] block in a multi-block read
     input wire [15:0] sd_buff_dout,
     output wire [31:0] sd_buff_din,
+    output wire [11:0] sd_blk_cnt,  // blocks-1 per drive, drive 1 low
     input wire sd_buff_wr,
     input wire [1:0] img_mounted,
     input wire img_readonly,
@@ -112,6 +113,7 @@ module card_iwm_backend #(
                 .sd_lba(sd_lba[32 * n +: 32]), .sd_rd(sd_rd[n]), .sd_wr(sd_wr[n]),
                 .sd_ack(sd_ack[n]), .sd_buff_addr(sd_buff_addr),
                 .sd_buff_dout(sd_buff_dout), .sd_buff_din(sd_buff_din[16 * n +: 16]),
+                .sd_blk_cnt(sd_blk_cnt[6 * n +: 6]),
                 .sd_buff_wr(sd_buff_wr), .img_mounted(img_mounted[n]),
                 .img_readonly(img_readonly), .img_size(img_size)
             );
@@ -251,9 +253,10 @@ module card_iwm_disk #(
     output wire sd_rd,
     output wire sd_wr,
     input wire sd_ack,
-    input wire [7:0] sd_buff_addr,
+    input wire [12:0] sd_buff_addr,
     input wire [15:0] sd_buff_dout,
     output reg [15:0] sd_buff_din,
+    output wire [5:0] sd_blk_cnt,
     input wire sd_buff_wr,
     input wire img_mounted,
     input wire img_readonly,
@@ -303,8 +306,11 @@ module card_iwm_disk #(
 
     // hps_io is 16 bits wide, low byte first; the controller takes bytes.
     // The buffer bus is shared by all slots; the controller gates on sd_ack.
+    // Track reads ask for several blocks at once; [12:8] is the block within
+    // the request and travels with the byte address. Writes are single-block.
     reg [1:0] wr_phase = 0;
     reg [7:0] wr_addr = 0;
+    reg [4:0] wr_blk = 0;
     reg [15:0] wr_word = 0;
     reg [2:0] rd_step = 3'd4;
     reg [7:0] rd_addr = 0;
@@ -313,20 +319,21 @@ module card_iwm_disk #(
     always @(posedge clk) begin
         if (sd_buff_wr) begin
             wr_phase <= 2'd1;
-            wr_addr <= sd_buff_addr;
+            wr_addr <= sd_buff_addr[7:0];
+            wr_blk <= sd_buff_addr[12:8];
             wr_word <= sd_buff_dout;
         end else if (wr_phase != 0) wr_phase <= wr_phase == 2'd1 ? 2'd2 : 2'd0;
         // Fetch even then odd byte; the controller's output lags its address by two clocks.
         if (rd_step != 3'd4) rd_step <= rd_step + 1'd1;
-        else if (rd_addr != sd_buff_addr) begin
-            rd_addr <= sd_buff_addr;
+        else if (rd_addr != sd_buff_addr[7:0]) begin
+            rd_addr <= sd_buff_addr[7:0];
             rd_step <= 0;
         end
         if (rd_step == 3'd2) rd_lo <= ctrl_din;
         if (rd_step == 3'd3) sd_buff_din <= {ctrl_din, rd_lo};
     end
     wire [8:0] ctrl_addr = wr_phase != 0 ? {wr_addr, wr_phase == 2'd2} :
-                           {rd_step == 3'd4 ? sd_buff_addr : rd_addr, rd_step == 3'd1};
+                           {rd_step == 3'd4 ? sd_buff_addr[7:0] : rd_addr, rd_step == 3'd1};
     wire [7:0] ctrl_dout = wr_phase == 2'd2 ? wr_word[15:8] : wr_word[7:0];
     wire ctrl_wr = wr_phase != 0;
 
@@ -377,7 +384,8 @@ module card_iwm_disk #(
     woz_floppy_controller #(.IS_35_INCH(0), .BRAM_ADDR_WIDTH(TRACK_ADDR_WIDTH)) controller (
         .clk(clk), .reset(cold_reset),
         .sd_lba(sd_lba), .sd_rd(sd_rd), .sd_wr(sd_wr), .sd_ack(sd_ack),
-        .sd_buff_addr(ctrl_addr), .sd_buff_dout(ctrl_dout), .sd_buff_din(ctrl_din),
+        .sd_buff_addr(ctrl_addr), .sd_buff_blk(wr_blk), .sd_blk_cnt(sd_blk_cnt),
+        .sd_buff_dout(ctrl_dout), .sd_buff_din(ctrl_din),
         .sd_buff_wr(ctrl_wr), .img_mounted(mount), .img_readonly(readonly),
         .img_size(img_size), .track_id(track_id), .ready(), .disk_mounted(mounted),
         .busy(), .active(spinning), .bit_count(bit_count), .bit_addr(bram_addr),

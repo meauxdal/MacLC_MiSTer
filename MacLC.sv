@@ -295,11 +295,23 @@ module emu
 	wire  [VDNUM-1:0] sd_wr;
 	wire  [VDNUM-1:0] sd_ack;
 	// hps_io drives [12:0] (AW=12 in WIDE mode); [7:0] serves every 512-byte
-	// consumer, [12:8] reach the CD whole-frame burst path (2352 B/txn).
+	// consumer, [12:8] reach the CD whole-frame burst path (2352 B/txn) and
+	// the IIe drives' multi-block track reads.
 	wire           [12:0] sd_buff_addr;
 	wire           [15:0] sd_buff_dout;
 	wire           [15:0] sd_buff_din[VDNUM];
 	wire                  sd_buff_wr;
+	// Blocks-1 per request. Only the IIe 5.25 drives ask for more than one
+	// (whole WOZ tracks); every other slot stays single-block.
+	wire            [5:0] sd_blk_cnt[VDNUM];
+	wire           [11:0] iie_sd_blk_cnt;
+	genvar sd_blk_g;
+	generate
+		for (sd_blk_g = 0; sd_blk_g < VDNUM; sd_blk_g = sd_blk_g + 1) begin : sd_blk
+			assign sd_blk_cnt[sd_blk_g] = sd_blk_g == VD_IIE_DRIVE1 ? iie_sd_blk_cnt[5:0] :
+			                              sd_blk_g == VD_IIE_DRIVE2 ? iie_sd_blk_cnt[11:6] : 6'd0;
+		end
+	endgenerate
 	wire  [VDNUM-1:0] img_mounted;
 	wire           [63:0] img_size;
 	wire                  img_readonly;   // valid only at the active img_mounted bit
@@ -657,6 +669,7 @@ module emu
 		.info({4'd0, mt32_info_disp}),
 
 		.sd_lba(sd_lba),
+		.sd_blk_cnt(sd_blk_cnt),
 		.sd_rd(sd_rd),
 		.sd_wr(sd_wr),
 		.sd_ack(sd_ack),
@@ -3379,7 +3392,8 @@ module emu
         .sd_lba({sd_lba[VD_IIE_DRIVE2], sd_lba[VD_IIE_DRIVE1]}),
         .sd_rd({sd_rd[VD_IIE_DRIVE2], sd_rd[VD_IIE_DRIVE1]}),
         .sd_wr({sd_wr[VD_IIE_DRIVE2], sd_wr[VD_IIE_DRIVE1]}),
-        .sd_ack({sd_ack[VD_IIE_DRIVE2], sd_ack[VD_IIE_DRIVE1]}), .sd_buff_addr(sd_buff_addr[7:0]),
+        .sd_ack({sd_ack[VD_IIE_DRIVE2], sd_ack[VD_IIE_DRIVE1]}), .sd_buff_addr(sd_buff_addr),
+        .sd_blk_cnt(iie_sd_blk_cnt),
         .sd_buff_dout(sd_buff_dout),
         .sd_buff_din({sd_buff_din[VD_IIE_DRIVE2], sd_buff_din[VD_IIE_DRIVE1]}),
         .sd_buff_wr(sd_buff_wr),
