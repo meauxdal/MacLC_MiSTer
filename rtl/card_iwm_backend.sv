@@ -1,5 +1,5 @@
 // IIe card external 5.25 drives behind card_iwm_frontend.
-// Two drives on enables 1 and 2, WOZ bitstream tracks only. One IWM sequencer
+// Up to two drives on enables 1 and 2. One IWM sequencer
 // serves whichever drive is selected; each drive has its own WOZ image, track
 // RAM and head.
 // The read/write sequencer follows the Apple-II_MiSTer disk_ii_woz P6 model
@@ -18,7 +18,8 @@
 module card_iwm_backend #(
     parameter integer CLK_HZ = 32500000,
     parameter integer TRACK_ADDR_WIDTH = 13,
-    parameter integer HOLD_TICKS = 14318182
+    parameter integer HOLD_TICKS = 14318182,
+    parameter bit DRIVE2 = 1'b1
 ) (
     input wire clk,
     input wire cold_reset,
@@ -100,7 +101,7 @@ module card_iwm_backend #(
 
     genvar n;
     generate
-        for (n = 0; n < 2; n = n + 1) begin : unit
+        for (n = 0; n < (DRIVE2 ? 2 : 1); n = n + 1) begin : unit
             card_iwm_disk #(.TRACK_ADDR_WIDTH(TRACK_ADDR_WIDTH), .DRIVE(n)) disk (
                 .clk(clk), .ce(ce), .cold_reset(cold_reset),
                 .selected(drive2 == n), .enabled(enabled), .motor(motor),
@@ -117,6 +118,12 @@ module card_iwm_backend #(
                 .sd_buff_wr(sd_buff_wr), .img_mounted(img_mounted[n]),
                 .img_readonly(img_readonly), .img_size(img_size)
             );
+        end
+        if (!DRIVE2) begin : absent_drive2
+            assign {flux_n[1], mounted_n[1], bit_timer_n[1], timing_n[1],
+                    bit_count_n[1], qtrack_n[1], track_id_n[1], debug_n[1], scan_n[1]} = '0;
+            assign wp_n[1] = 1'b1;
+            assign {sd_lba[63:32], sd_rd[1], sd_wr[1], sd_buff_din[31:16], sd_blk_cnt[11:6]} = '0;
         end
     endgenerate
 
@@ -204,7 +211,8 @@ module card_iwm_backend #(
     end
 
     // TODO: latch, asynchronous handshake, fast and 8 MHz mode bits.
-    assign drive = {enabled, 1'b0, 1'b0, wp, stall != 0 ? sr_stall : sr};
+    wire [7:0] read_data = !DRIVE2 && drive2 && !q6 ? 8'd0 : stall != 0 ? sr_stall : sr;
+    assign drive = {enabled, 1'b0, 1'b0, wp, read_data};
     assign active = enabled;
 
     // Overlay counters: whole nibbles reaching the read latch and flux edges

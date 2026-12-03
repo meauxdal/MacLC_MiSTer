@@ -92,8 +92,10 @@ module emu
 `endif
 		// IIe card 5.25 drives are slots 8 and 9 (needs updated Main)
 		"-;",
-		"S8,WOZ,IIe 5.25 Drive 1;",
-		"S9,WOZ,IIe 5.25 Drive 2;",
+		"S8,WOZDSKDO PO NIB2MG,IIe 5.25 Drive 1;",
+`ifdef MACLC_IIE_DRIVE2
+		"S9,WOZDSKDO PO NIB2MG,IIe 5.25 Drive 2;",
+`endif
 		"-;",
 		"O4,Memory,2 MB,10 MB;",
 		"-;",
@@ -3382,10 +3384,14 @@ module emu
     assign sd_wr [VD_SPARE]      = 1'b0;
     assign sd_buff_din[VD_SPARE] = 16'd0;
 
-    // IIe card external 5.25 drives on hps_io slots 8 and 9. Each drive
-    // latches its read-only flag at its own mount: a read-only file or the
-    // OSD Floppy Write Protect write-protects it, as a disk's tab.
-    card_iwm_backend iie_drive (
+    // Slot 9 is reserved for builds with a second IIe drive.
+    card_iwm_backend #(
+`ifdef MACLC_IIE_DRIVE2
+        .DRIVE2(1'b1)
+`else
+        .DRIVE2(1'b0)
+`endif
+    ) iie_drive (
         .clk(clk_sys), .cold_reset(!pll_locked_s),
         .control(iie_iwm_control), .drive(iie_iwm_drive),
         .write_protect(1'b0), .active(), .debug(iie_drive_debug), .scan_debug(iie_scan_debug),
