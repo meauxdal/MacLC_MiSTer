@@ -81,7 +81,7 @@ module emu
 	`include "build_id.v"
 	localparam CONF_STR = {
 		"MACLC;UART57600:115200,MIDI;",
-		"S6,DSKIM*DC*MO*PO*,3.5 Floppy;",
+		"S6,DSKIM*DC*MO*PO ,3.5 Floppy;",
 		"O3,Floppy Write Protect,Off,On;",
 		"-;",
 		"SC0,IMGVHDHDA,SCSI disk (ID 0);",
@@ -92,9 +92,9 @@ module emu
 `endif
 		// IIe card 5.25 drives are slots 8 and 9 (needs updated Main)
 		"-;",
-		"S8,WOZDSKDO*PO*NIB2MG,IIe 5.25 Drive 1;",
+		"S8,WOZDSKDO PO NIB2MG,IIe 5.25 Drive 1;",
 `ifdef MACLC_IIE_DRIVE2
-		"S9,WOZDSKDO*PO*NIB2MG,IIe 5.25 Drive 2;",
+		"S9,WOZDSKDO PO NIB2MG,IIe 5.25 Drive 2;",
 `endif
 		"-;",
 		"O4,Memory,2 MB,10 MB;",
