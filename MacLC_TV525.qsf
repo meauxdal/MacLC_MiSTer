@@ -1,0 +1,3 @@
+# Optional 480i TV output build.
+source MacLC.qsf
+set_global_assignment -name VERILOG_MACRO "MAC_TV525=1"
