@@ -84,11 +84,11 @@ module emu
 		"S6,DSKIM*DC*MO*PO ,3.5 Floppy;",
 		"O3,Floppy Write Protect,Off,On;",
 		"-;",
-		"SC0,IMGVHDHDA,SCSI disk (ID 0);",
-		"SC1,IMGVHDHDA,SCSI disk (ID 1);",
+		"SC0,IMGVHDHDA,HDD (SCSI ID 0);",
+		"SC1,IMGVHDHDA,HDD (SCSI ID 1);",
 `ifndef MACLC_NO_CDROM
 		"-;",
-		"SC4,ISOTO*CUEBINCHD,CD-ROM (ID 3);",
+		"SC4,ISOTO*CUEBINCHD,CD-ROM (SCSI ID 3);",
 `endif
 		// IIe card 5.25 drives are slots 8 and 9 (needs updated Main)
 		"-;",
