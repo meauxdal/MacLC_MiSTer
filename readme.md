@@ -2,6 +2,10 @@
 
 An emulation core for the **Apple Macintosh LC** running on MiSTer FPGA.
 
+Run `git submodule update --init --recursive` before building or running
+the IIe tests. The [Apple IIe Card](rtl/Apple-IIe-Card) supplies the card
+RTL. The LC binding, status overlay and `tests/iie` stay here.
+
 Based on the [MacPlus MiSTer core](https://github.com/MiSTer-devel/MacPlus_MiSTer) by Sorgelig,
 which originated from the [Plus Too project](http://www.bigmessowires.com/plus-too/). The Mac LC
 emulates a Motorola 68020 CPU (via a modified TG68K core), the V8 gate array (video/glue),

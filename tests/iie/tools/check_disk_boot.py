@@ -5,12 +5,9 @@ import sys
 import subprocess
 from pathlib import Path
 
-from prepare_runtime import ROOT, RTL, WORK, runtime_sources, sha
+from prepare_runtime import ROOT, WORK, card_sources, sha
 from check_runtime import linux
 import woz_media
-
-WOZ = [RTL / 'woz/flux_drive.v', RTL / 'woz/woz_floppy_controller.sv', RTL / 'woz/woz_cell525.sv',
-       RTL / 'woz/woz_bram.sv']
 
 
 def main():
@@ -53,7 +50,7 @@ def main():
     disk = WORK / 'disk-boot-woz.hex'
     disk.write_text('\n'.join(f'{b:02x}' for b in woz_media.build_woz(bytes(on_disk))) + '\n', encoding='ascii')
 
-    sources = list(dict.fromkeys([*runtime_sources(), RTL / 'card_iwm_backend.sv', *WOZ]))
+    sources = card_sources()
     bench = ROOT / 'tools/tb_disk_boot.sv'
     binary = WORK / 'tb_disk_boot.vvp'
     out = WORK / 'disk-boot.txt'

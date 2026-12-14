@@ -9,6 +9,8 @@ ROOT = Path(__file__).resolve().parents[1]
 MACLC = ROOT.parents[1]
 WORK = ROOT / 'local/experiments/maclc-iie-runtime'
 RTL = MACLC / 'rtl'
+CARD_QIP = RTL / 'Apple-IIe-Card/Apple-IIe-Card.qip'
+CARD_RTL = CARD_QIP.parent / 'rtl'
 
 
 def sha(path):
@@ -28,14 +30,26 @@ def asset_path(name):
     return Path(name)
 
 
+def card_sources():
+    if not CARD_QIP.is_file():
+        raise FileNotFoundError('Run git submodule update --init --recursive in MacLC_MiSTer')
+    paths = []
+    for line in CARD_QIP.read_text().splitlines():
+        if not line.strip() or line.lstrip().startswith('#'):
+            continue
+        match = re.fullmatch(r'set_global_assignment -name (?:SYSTEM)?VERILOG_FILE '
+                             r'\[file join \$::quartus\(qip_path\) (\S+)\]', line)
+        assert match, f'Unsupported card assignment: {line}'
+        path = CARD_QIP.parent / match[1]
+        assert path.is_file(), f'Missing card source: {path}'
+        paths.append(path)
+    assert paths and len(paths) == len(set(paths))
+    return paths
+
+
 def runtime_sources():
     WORK.mkdir(parents=True, exist_ok=True)
-    names = re.findall(r'-name SYSTEMVERILOG_FILE (.+)', (MACLC / 'files.qip').read_text())
-    sources = [MACLC / name.strip('"') for name in names]
-    sources = [p for p in sources if p.name.startswith('card_') or
-               p.name in ('cpu_65c02.sv', 'cpu_alu.sv')]
-    assert sources and all(p.is_file() for p in sources), 'Missing MacLC card sources'
-    return sources
+    return [path for path in card_sources() if path.parent == CARD_RTL]
 
 
 def prepare():

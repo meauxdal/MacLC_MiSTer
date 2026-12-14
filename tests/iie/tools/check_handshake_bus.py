@@ -4,7 +4,7 @@ import argparse
 import json
 from pathlib import Path
 
-from prepare_runtime import ROOT, MACLC, WORK, RTL, runtime_sources, sha
+from prepare_runtime import ROOT, MACLC, WORK, CARD_RTL, runtime_sources, sha
 from check_runtime import linux, run, run_process
 
 
@@ -41,7 +41,7 @@ def main():
                    'cleanup' if args.cleanup else 'diagnostic' if args.diagnostic else 'pass')
     closure = runtime_sources()
     if args.stopped_control:
-        candidate = RTL / 'card_irq_candidate.sv'
+        candidate = CARD_RTL / 'card_irq_candidate.sv'
         old = WORK / 'handshake-stopped-control.sv'
         condition = '''                    if ((capture_valid && capture_reset) || armed ||
                         (!cpu_running && !start_pending && !reset_pending)) begin'''
@@ -51,14 +51,14 @@ def main():
             '                    if ((capture_valid && capture_reset) || armed) begin'), encoding='ascii')
         closure = [old if p == candidate else p for p in closure]
     if args.control:
-        registers = RTL / 'card_irq_host_registers.sv'
+        registers = CARD_RTL / 'card_irq_host_registers.sv'
         old = WORK / 'handshake-control-registers.sv'
         source = registers.read_text()
         source = source.replace("                                {1'b0, 6'h19}: rsp_rdata <= 0;\n", '')
         old.write_text(source, encoding='ascii')
         closure = [old if p == registers else p for p in closure]
     if args.idle_control:
-        candidate = RTL / 'card_irq_candidate.sv'
+        candidate = CARD_RTL / 'card_irq_candidate.sv'
         old = WORK / 'handshake-control-candidate.sv'
         source = candidate.read_text().replace('    assign rsp_error = host_error;', '''    reg service_error;
     assign rsp_error = host_error || service_error;

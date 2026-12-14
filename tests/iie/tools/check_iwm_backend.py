@@ -4,12 +4,11 @@ import json
 import subprocess
 import sys
 
-from prepare_runtime import ROOT, WORK, RTL, sha
+from prepare_runtime import ROOT, WORK, CARD_RTL, card_sources, sha
 from check_runtime import linux
 import woz_media
 
-SOURCES = [RTL / 'card_iwm_backend.sv', RTL / 'woz/flux_drive.v', RTL / 'woz/woz_floppy_controller.sv',
-           RTL / 'woz/woz_cell525.sv', RTL / 'woz/woz_bram.sv']
+SOURCES = [p for p in card_sources() if p.name == 'card_iwm_backend.sv' or p.parent == CARD_RTL / 'woz']
 BENCH = ROOT / 'tools/tb_iwm_backend.sv'
 SALT = 100
 
