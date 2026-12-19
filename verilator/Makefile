@@ -122,12 +122,12 @@ clean:
 	rm -f obj_dir/*
 
 # Independent 27 MHz raster/pattern verification; no FPGA build or hardware.
-TV525_RTL = $(RTL)/tv525_video.sv $(RTL)/tv525_timing.sv
-TV_FRAME_RTL = $(RTL)/tv_buffered_canvas.sv $(RTL)/tv_frame_store.sv $(RTL)/tv_video_capture.sv $(RTL)/tv_capture_fifo.sv $(RTL)/tv_ddr_arbiter.sv $(RTL)/tv_deflicker.sv $(RTL)/tv_ddram_bridge.sv
+TV525_RTL = $(RTL)/TV525/rtl/tv525_video.sv $(RTL)/TV525/rtl/tv525_timing.sv
+TV_FRAME_RTL = $(RTL)/TV525/rtl/tv_buffered_canvas.sv $(RTL)/TV525/rtl/tv_frame_store.sv $(RTL)/TV525/rtl/tv_video_capture.sv $(RTL)/TV525/rtl/tv_capture_fifo.sv $(RTL)/tv_ddr_arbiter.sv $(RTL)/TV525/rtl/tv_deflicker.sv $(RTL)/TV525/rtl/tv_ddram_bridge.sv
 TV_FRAME_FILTER ?= -1
 .PHONY: tb_tv_deflicker
 tb_tv_deflicker:
-	$V --cc --exe --build -j 4 --Wall -Wno-PINCONNECTEMPTY --top-module tv_deflicker_capture --Mdir ./obj_dir_tb_tv_deflicker -o tb_tv_deflicker -CFLAGS "-std=c++17 -O2" tv_deflicker_capture.sv $(RTL)/tv_deflicker.sv $(RTL)/tv_video_capture.sv tb_tv_deflicker.cpp
+	$V --cc --exe --build -j 4 --Wall -Wno-PINCONNECTEMPTY --top-module tv_deflicker_capture --Mdir ./obj_dir_tb_tv_deflicker -o tb_tv_deflicker -CFLAGS "-std=c++17 -O2" tv_deflicker_capture.sv $(RTL)/TV525/rtl/tv_deflicker.sv $(RTL)/TV525/rtl/tv_video_capture.sv tb_tv_deflicker.cpp
 	./obj_dir_tb_tv_deflicker/tb_tv_deflicker
 .PHONY: tb_tv_frame
 tb_tv_frame:
@@ -140,7 +140,7 @@ tb_tv_ddr_arbiter:
 	./obj_dir_tb_tv_ddr_arbiter/tb_tv_ddr_arbiter
 .PHONY: tb_tv_frame_owner
 tb_tv_frame_owner:
-	$V --binary --timing -j 4 --Wall -Wno-PINCONNECTEMPTY -Wno-BLKSEQ --top-module tb_tv_frame_owner --Mdir ./obj_dir_tb_tv_frame_owner -o tb_tv_frame_owner tb_tv_frame_owner.sv $(RTL)/tv_frame_store.sv
+	$V --binary --timing -j 4 --Wall -Wno-PINCONNECTEMPTY -Wno-BLKSEQ --top-module tb_tv_frame_owner --Mdir ./obj_dir_tb_tv_frame_owner -o tb_tv_frame_owner tb_tv_frame_owner.sv $(RTL)/TV525/rtl/tv_frame_store.sv
 	./obj_dir_tb_tv_frame_owner/tb_tv_frame_owner
 
 
@@ -152,12 +152,12 @@ tb_tv_v8:
 
 .PHONY: tb_tv_ddram
 tb_tv_ddram:
-	$V --cc --exe --build -j 4 --Wall -Wno-PINCONNECTEMPTY --top-module tv_ddram_pipeline --Mdir ./obj_dir_tb_tv_ddram -o tb_tv_ddram -CFLAGS "-std=c++17 -O2" tv_ddram_pipeline.sv $(RTL)/tv_ddram_bridge.sv $(RTL)/tv_ddr_arbiter.sv tb_tv_ddram.cpp
+	$V --cc --exe --build -j 4 --Wall -Wno-PINCONNECTEMPTY --top-module tv_ddram_pipeline --Mdir ./obj_dir_tb_tv_ddram -o tb_tv_ddram -CFLAGS "-std=c++17 -O2" tv_ddram_pipeline.sv $(RTL)/TV525/rtl/tv_ddram_bridge.sv $(RTL)/tv_ddr_arbiter.sv tb_tv_ddram.cpp
 	./obj_dir_tb_tv_ddram/tb_tv_ddram
 
 .PHONY: tb_tv525_video
 tb_tv525_video:
-	$V --cc --exe --build -j 4 --Wall -Wno-PINCONNECTEMPTY --top-module tv525_video --Mdir ./obj_dir_tb_tv525_video -o tb_tv525_video -CFLAGS "-std=c++17 -O2" $(RTL)/tv525_video.sv $(RTL)/tv525_timing.sv $(RTL)/tv_buffered_canvas.sv $(RTL)/tv_frame_store.sv $(RTL)/tv_video_capture.sv $(RTL)/tv_capture_fifo.sv tb_tv525_video.cpp
+	$V --cc --exe --build -j 4 --Wall -Wno-PINCONNECTEMPTY --top-module tv525_video --Mdir ./obj_dir_tb_tv525_video -o tb_tv525_video -CFLAGS "-std=c++17 -O2" $(RTL)/TV525/rtl/tv525_video.sv $(RTL)/TV525/rtl/tv525_timing.sv $(RTL)/TV525/rtl/tv_buffered_canvas.sv $(RTL)/TV525/rtl/tv_frame_store.sv $(RTL)/TV525/rtl/tv_video_capture.sv $(RTL)/TV525/rtl/tv_capture_fifo.sv tb_tv525_video.cpp
 	./obj_dir_tb_tv525_video/tb_tv525_video
 
 .PHONY: tb_tv_ddram_cdc

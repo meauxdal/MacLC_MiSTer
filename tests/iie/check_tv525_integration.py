@@ -86,7 +86,7 @@ check(True,'rd_gray_meta[')
 check(True,STORE+'display_width[')
 
 sources = (ROOT/'files.qip').read_text()
-for name in ('pll_tv.v', 'tv525_pipeline.sv', 'tv_ddram_bridge.sv'):
+for name in ('pll_tv.v', 'TV525/tv525.qip'):
     assert sources.count('rtl/'+name) == 1, name
 
 with tempfile.TemporaryDirectory() as folder:

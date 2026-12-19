@@ -35,7 +35,7 @@ assert 'tv525_videocrt_tv(' not in native
 assert 'source files.qip' in (ROOT/'MacLC.qsf').read_text()
 for name in ('MacLC.qsf','files.qip'):
     sources=(ROOT/name).read_text()
-    for rtl in ('tv525_video.sv','tv_ddram_bridge.sv'):
+    for rtl in ('TV525/tv525.qip',):
         assert sources.count('rtl/'+rtl) == (1 if name == 'files.qip' else 0)
     for rtl in ('tv525_platform.sv','tv525_output.sv','tv_osd.sv','tv_component.sv','tv_component_pins.sv'):
         assert 'rtl/'+rtl not in sources

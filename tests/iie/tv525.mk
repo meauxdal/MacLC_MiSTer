@@ -5,9 +5,9 @@ TV_BASE_HEX ?= 2180000
 TV_SOURCE_WIDTH ?= 0
 TV_SOURCE_HEIGHT ?= 0
 TV_OBJ = tests/iie/obj_tv525_pipeline_$(TV_FILTER_ENABLE)_$(TV_BASE_HEX)_$(TV_SOURCE_WIDTH)_$(TV_SOURCE_HEIGHT)
-TV_RTL = rtl/tv525_pipeline.sv rtl/tv525_video.sv rtl/tv525_timing.sv \
-         rtl/tv_buffered_canvas.sv rtl/tv_video_capture.sv rtl/tv_capture_fifo.sv \
-         rtl/tv_frame_store.sv rtl/tv_deflicker.sv rtl/tv_ddram_bridge.sv
+TV_RTL = rtl/TV525/rtl/tv525_pipeline.sv rtl/TV525/rtl/tv525_video.sv rtl/TV525/rtl/tv525_timing.sv \
+         rtl/TV525/rtl/tv_buffered_canvas.sv rtl/TV525/rtl/tv_video_capture.sv rtl/TV525/rtl/tv_capture_fifo.sv \
+         rtl/TV525/rtl/tv_frame_store.sv rtl/TV525/rtl/tv_deflicker.sv rtl/TV525/rtl/tv_ddram_bridge.sv
 TV_FLAGS = --Wall -Wno-PINCONNECTEMPTY --top-module tv525_pipeline \
            -GFILTER_ENABLE=$(TV_FILTER_ENABLE) "-GBASE_WORD=28'h$(TV_BASE_HEX)" \
            -GSOURCE_WIDTH=$(TV_SOURCE_WIDTH) -GSOURCE_HEIGHT=$(TV_SOURCE_HEIGHT)

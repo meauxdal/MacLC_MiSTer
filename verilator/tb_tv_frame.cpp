@@ -105,7 +105,7 @@ struct Run {
             if(read_remaining || write_remaining)fail("overlapping memory transactions");
             read_base=d.address; read_remaining=d.burstcount;read_index=0;read_delay=10+random()%91;
             if((read_base>>1)>=0x2180000) {
-                int slot=((read_base>>1)-0x2180000)/76800;
+                int slot=((read_base>>1)-0x2180000)/86400; // TV525 SLOT_WORDS
                 if(read_slot>=0 && read_slot!=slot)fail("frame descriptor changed within pair");
                 read_slot=slot;
             }
@@ -115,7 +115,7 @@ struct Run {
             if(!write_remaining) {write_base=d.address;write_remaining=d.burstcount;}
             uint32_t addr=write_base+d.burstcount-write_remaining;
             if((addr>>1)>=0x2180000 && d.byteenable) {
-                int slot=((addr>>1)-0x2180000)/76800;
+                int slot=((addr>>1)-0x2180000)/86400; // TV525 SLOT_WORDS
                 if(slot==read_slot)fail("writer overwrote DISPLAYING frame");
                 Word &v=ram.at((addr>>1)-0x2180000);
                 for(int k=0;k<2;k++)for(int b=0;b<4;b++)if(d.byteenable&(1<<(k*4+b))) {
