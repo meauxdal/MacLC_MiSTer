@@ -174,6 +174,8 @@ module emu
 		"MT32-pi: CM-32L,",
 		"MT32-pi: Unknown mode;",
 `endif
+		"JN,Button 1,Button 2;",
+		"jn,A,B;",
 		"V,v",`BUILD_DATE
 	};
 
@@ -376,6 +378,8 @@ module emu
 	wire        cd_enable  = ~cfg[18];
 	wire        ioctl_write;
 	reg         ioctl_wait = 0;
+	wire [31:0] joystick_0;
+	wire [15:0] joystick_l_analog_0;
 	wire [10:0] ps2_key;
 	// "Swap Alt/Win keys": Alt gives Option and the Windows keys Command
 	// (Mac labelling) instead of the positional PlusToo default.
@@ -694,6 +698,8 @@ module emu
 
 		.TIMESTAMP(TIMESTAMP),
 
+		.joystick_0(joystick_0),
+		.joystick_l_analog_0(joystick_l_analog_0),
 		.ps2_key(ps2_key),
 		.ps2_kbd_led_use(3'b001),
 		.ps2_kbd_led_status({2'b00, capslock}),
@@ -3365,6 +3371,7 @@ module emu
     wire [22:0] iie_iwm_control;
     wire [11:0] iie_iwm_drive;
     maclc_iie_binding #(.IWM_BACKEND(1'b1)) iie_card (
+        .joystick(joystick_0[5:0]), .joystick_analog(joystick_l_analog_0),
         .clk_sys(clk_sys), .clk_mem(clk_mem), .pll_locked(pll_locked),
         .memory_ready(iie_memory_ready), .host_reset(!_cpuReset),
         .pds_address(cpuAddr), .pds_fc(cpuFC), .pds_as_n(_cpuAS),
