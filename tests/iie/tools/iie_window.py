@@ -139,8 +139,14 @@ class Window:
         self.fast = tk.BooleanVar()
         ttk.Checkbutton(bar, text='Fast-forward', variable=self.fast, command=self.speed).pack(
             side='left', padx=14)
-        for text, key in [('Return', 13), ('Space', 32), ('Ctrl-N', 14), ('Ctrl-C', 3), ('Ctrl-R', 18)]:
+        for text, key in [('Return', 13), ('Space', 32), ('K', 75), ('Ctrl-N', 14), ('Ctrl-C', 3), ('Ctrl-R', 18)]:
             ttk.Button(bar, text=text, width=6, command=lambda k=key: self.send(k)).pack(side='right', padx=2)
+        queue = tk.Frame(root, bg=PAPER)
+        queue.pack(fill='x', pady=(0, 8))
+        self.clear_button = ttk.Button(queue, text='Clear queue  F6', command=self.clear_queue)
+        self.clear_button.pack(side='right')
+        self.keyboard = tk.Label(queue, bg=PAPER, fg=INK, font=('DejaVu Sans Mono', 11))
+        self.keyboard.pack(side='left')
         self.note = tk.Label(root, bg=PAPER, fg=INK, anchor='w', font=('Lato', 11))
         self.note.pack(fill='x')
         root.bind('<KeyPress>', self.key)
@@ -155,7 +161,9 @@ class Window:
     def start(self, name):
         self.stop()
         self.keys.clear()
-        self.pending = self.saving = self.latched = False
+        self.last_key = ''
+        self.pending = self.saving = self.latched = self.sending = False
+        self.update_queue()
         self.buffer = bytearray()
         self.fd, writer = os.pipe()
         with (self.work / 'window.log').open('wb') as log:
@@ -168,7 +176,7 @@ class Window:
         self.running = False
         self.update_status()
         self.note['text'] = 'Press Run or F5 to start. Type directly in the window to send Apple II keys.'
-        self.screen.focus_set()
+        self.root.focus_set()
         self.request(0)
 
     def stop(self):
@@ -206,15 +214,46 @@ class Window:
         self.note['text'] = ('Fast-forward skips tracing and pauses on rapid keyboard polling.' if self.fast.get()
                              else 'F5 pauses or resumes. Save also writes history.txt and ram.out.')
 
+    @staticmethod
+    def key_name(key):
+        name = {13: 'Return', 27: 'Esc', 32: 'Space', 127: 'Delete'}.get(key)
+        return name or ('Ctrl-' + chr(64 + key) if key < 32 else chr(key))
+
+    def update_queue(self):
+        text = f'Queued: {len(self.keys)}'
+        if self.keys:
+            text += '    Next: ' + self.key_name(self.keys[0])
+        if self.sending or self.latched:
+            text += '    Sent to card: ' + (self.last_key or 'pending')
+        elif self.last_key:
+            text += '    Last sent: ' + self.last_key
+        self.keyboard['text'] = text
+
+    def clear_queue(self):
+        count = len(self.keys)
+        self.keys.clear()
+        self.update_queue()
+        self.screen.focus_set()
+        self.note['text'] = f'Cleared {count} queued keys.'
+        if self.sending or self.latched:
+            self.note['text'] += ' One key has already been sent to the card.'
+
     def send(self, key):
         self.screen.focus_set()
-        if self.child and len(self.keys) < 16:
-            self.keys.append(key)
-            self.note['text'] = f'Queued key ${key:02X}' + ('' if self.running else '   /   Press Run to deliver.')
+        if not self.child:
+            return
+        if len(self.keys) >= 16:
+            self.note['text'] = 'Keyboard queue full. Press F6 to clear it.'
+            return
+        self.keys.append(key)
+        self.update_queue()
+        self.note['text'] = 'Press Run to deliver the key.' if not self.running else 'F6 clears waiting keys.'
 
     def key(self, e):
         if e.keysym == 'F5':
             self.toggle()
+        elif e.keysym == 'F6':
+            self.clear_queue()
         elif e.widget == self.screen:
             if e.keysym in KEYS:
                 self.send(KEYS[e.keysym])
@@ -240,7 +279,11 @@ class Window:
         self.request(24 if self.fast.get() else 6)
 
     def request(self, ms, snapshot=False):
-        key = self.keys.popleft() if ms and self.keys and not self.latched else -1
+        self.sending = bool(ms and self.keys and not self.latched)
+        key = self.keys.popleft() if self.sending else -1
+        if self.sending:
+            self.last_key = self.key_name(key)
+            self.update_queue()
         self.pending = True
         self.snapshot = snapshot
         command = f'{ms} {key} {int(self.fast.get() and ms > 0)} {int(snapshot)}\n'
@@ -272,6 +315,8 @@ class Window:
         self.screen.draw(bytes(self.buffer[end + 1:]), sw, ticks)
         self.buffer.clear()
         self.pending = False
+        self.sending = False
+        self.update_queue()
         mode = 'Text' if sw & 2 else 'Hi-res' if sw & 4 else 'Lo-res'
         page = 2 if sw & 0xc0 == 0x40 else 1
         self.video['text'] = f'{mode}  /  Page {page}' + ('  Mixed' if sw & 32 and not sw & 2 else '')
@@ -281,8 +326,7 @@ class Window:
         access = 'Volatile writes' if self.args.writable else 'Read-only'
         track = max(0, qt - 2) / 4
         self.drive['text'] = f'{activity}\nTrack {track:.2f}\n{access}\n{ticks / 32500000:.3f} s elapsed'
-        self.activity['text'] = ('Key latched' if self.latched else
-                                 'Blank screen / disk active' if self.screen.blank and motor else '')
+        self.activity['text'] = 'Blank screen / disk active' if self.screen.blank and motor else ''
         if hit:
             self.running = False
             self.fast.set(False)

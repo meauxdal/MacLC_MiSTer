@@ -47,6 +47,17 @@ def main():
 
         try:
             wait()
+            window.key(Namespace(widget=root, keysym='a', char='a'))
+            assert not window.keys
+            for key in range(17):
+                window.send(key)
+            assert len(window.keys) == 16
+            window.clear_button.invoke()
+            assert not window.keys and not window.running
+            window.send(ord('B'))
+            window.send(ord('C'))
+            window.key(Namespace(widget=window.screen, keysym='F6'))
+            assert not window.keys and 'Queued: 0' in window.keyboard['text']
             type_key('K')
             before = window.screen.previous, window.cpu['text']
             window.save()
@@ -55,6 +66,15 @@ def main():
             window.load()
             wait()
             assert before == (window.screen.previous, window.cpu['text'])
+            window.send(ord('X'))
+            window.send(ord('Y'))
+            window.fast.set(True)
+            window.toggle()
+            assert window.sending and list(window.keys) == [ord('Y')]
+            window.clear_button.invoke()
+            assert not window.keys and window.running
+            wait()
+            assert window.screen.previous[0][0x400] == ord('X') | 128
             type_key('\x15')
             type_key('\x7f')
             for mode in (0, 4, 0x24, 0x64, 0xc4):
@@ -63,7 +83,7 @@ def main():
         finally:
             window.close()
         assert child.returncode == 0
-        print('PASS keyboard, polling stop, checkpoint restore, display modes and shutdown')
+        print('PASS keyboard, queue clearing, polling stop, checkpoint restore, display modes and shutdown')
 
 
 if __name__ == '__main__':
