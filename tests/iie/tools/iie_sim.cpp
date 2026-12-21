@@ -3,6 +3,7 @@
 #include <array>
 #include <cstdio>
 #include <fstream>
+#include <iostream>
 #include <sstream>
 #include <stdexcept>
 #include <vector>
@@ -16,6 +17,8 @@ static uint32_t delay, words, phase, base;
 static bool reading, last_q7;
 static int stop_pc;
 static bool stopped;
+static bool fast;
+static unsigned polls;
 static array<string, 4096> history;
 static unsigned fetches;
 
@@ -46,14 +49,19 @@ static void tick() {
     if (m.fault || m.boundary || m.rsp_error)
         throw runtime_error("card or host fault");
     if (m.complete && m.sync) {
-        char buf[100];
-        snprintf(buf, sizeof buf, "%llu %04x %02x A=%02x X=%02x Y=%02x S=%02x P=%02x\n",
-                 (unsigned long long)ticks, m.cpu_address, m.data, m.a, m.x, m.y, m.s, m.p);
-        history[fetches++ % history.size()] = buf;
+        if (!fast) {
+            char buf[100];
+            snprintf(buf, sizeof buf, "%llu %04x %02x A=%02x X=%02x Y=%02x S=%02x P=%02x\n",
+                     (unsigned long long)ticks, m.cpu_address, m.data, m.a, m.x, m.y, m.s, m.p);
+            history[fetches++ % history.size()] = buf;
+        }
         if (m.cpu_address == 0x801) event("boot");
         if (m.cpu_address == stop_pc) stopped = true;
     }
-    if (m.complete && m.cpu_address == 0xc000 && m.key_pending) event("key read");
+    if (m.complete && m.cpu_address == 0xc000 && !m.writing) {
+        if (m.key_pending) event("key read");
+        else if (fast && ++polls >= 128) stopped = true;
+    }
     if (m.q7 != last_q7) {
         event(m.q7 ? "write mode" : "read mode");
         last_q7 = m.q7;
@@ -126,14 +134,67 @@ static void host(int offset, int value) {
     tick();
 }
 
+using Keys = vector<pair<uint64_t, int>>;
+
+static void run(uint64_t end, const Keys& input) {
+    size_t next = 0;
+    while (ticks < end && !stopped) {
+        if (m.capture_valid) {
+            int addr = m.capture_address;
+            if (m.capture_status == 0x80 || addr == 0xc0e8 || addr == 0xc0e9) {
+                event(m.capture_status == 0x80 ? "reset" : "motor");
+                host(32, addr == 0xc0e9 ? 0xb8 : 0xa8);
+            } else if (addr >= 0xc100 || (addr >= 0xc000 && m.capture_status != 8 && m.capture_status != 0xe0))
+                throw runtime_error("unhandled host service");
+            host(12, 0);
+        } else if (next < input.size() && ticks >= input[next].first && !m.key_pending) {
+            host(24, input[next++].second | 128);
+            event("key sent");
+        } else tick();
+    }
+}
+
+static void save(const char* path) {
+    VerilatedSave out;
+    out.open(path);
+    if (!out.isOpen()) throw runtime_error("cannot save checkpoint");
+    out << ticks << delay << words << phase << base << reading << last_q7 << m;
+    out.write(ram, sizeof ram);
+    out.write(disk, sizeof disk);
+    out.close();
+}
+
+// One request per frame. Keep the RTL's stdout separate from the binary display.
+static void interactive(FILE* frames, const char* path) {
+    if (!frames) throw runtime_error("cannot open display pipe");
+    int ms, key, turbo, snapshot;
+    while (cin >> ms >> key >> turbo >> snapshot) {
+        if (turbo && !fast) history.fill("");
+        fast = turbo;
+        polls = 0;
+        if (key >= 0 && !m.key_pending) host(24, key | 128);
+        run(ticks + ms * khz, {});
+        if (snapshot) {
+            save(path);
+            dump();
+        }
+        fprintf(frames, "%llu %d %d %d %d %d %d %d %d %d %d %d %d\n",
+                (unsigned long long)ticks, m.instruction_address, m.a, m.x, m.y, m.s, m.p,
+                m.qtrack, m.motor, m.q7, m.switches, m.key_pending, polls >= 128 ? 2 : int(stopped));
+        fwrite(ram, 1, 0x6000, frames);
+        fflush(frames);
+        stopped = false;
+    }
+}
+
 int main(int argc, char** argv) try {
-    if (argc != 7) return 2;
+    if (argc != 7 && argc != 8) return 2;
     setbuf(stdout, nullptr);
     uint64_t end = stoull(argv[1]) * khz;
     m.readonly = !stoi(argv[2]);
     stop_pc = stoi(argv[6], nullptr, 16);
     istringstream keys(argv[3]);
-    vector<pair<uint64_t, int>> input;
+    Keys input;
     for (string key; getline(keys, key, ','); ) {
         auto split = key.find(':');
         input.emplace_back(stoull(key.substr(0, split)) * khz, stoi(key.substr(split + 1), nullptr, 16));
@@ -165,30 +226,13 @@ int main(int argc, char** argv) try {
         host(33, 0x20);
         host(32, 0x80);
     }
-    size_t next = 0;
-    while (ticks < end && !stopped) {
-        if (m.capture_valid) {
-            int addr = m.capture_address;
-            if (m.capture_status == 0x80 || addr == 0xc0e8 || addr == 0xc0e9) {
-                event(m.capture_status == 0x80 ? "reset" : "motor");
-                host(32, addr == 0xc0e9 ? 0xb8 : 0xa8);
-            } else if (addr >= 0xc100 || (addr >= 0xc000 && m.capture_status != 8 && m.capture_status != 0xe0))
-                throw runtime_error("unhandled host service");
-            host(12, 0);
-        } else if (next < input.size() && ticks >= input[next].first && !m.key_pending) {
-            host(24, input[next++].second | 128);
-            event("key sent");
-        } else tick();
+    if (argc == 8) {
+        interactive(fdopen(stoi(argv[7]), "wb"), argv[5]);
+        m.final();
+        return 0;
     }
-    if (*argv[5]) {
-        VerilatedSave out;
-        out.open(argv[5]);
-        if (!out.isOpen()) throw runtime_error("cannot save checkpoint");
-        out << ticks << delay << words << phase << base << reading << last_q7 << m;
-        out.write(ram, sizeof ram);
-        out.write(disk, sizeof disk);
-        out.close();
-    }
+    run(end, input);
+    if (*argv[5]) save(argv[5]);
     event(stopped ? "break" : "end");
     dump();
     m.final();

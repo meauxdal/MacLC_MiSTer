@@ -53,7 +53,10 @@ def main():
     parser.add_argument('--save', help='checkpoint name')
     parser.add_argument('--load', help='restore checkpoint; times relative to resume')
     parser.add_argument('--break-pc', help='stop on hex instruction address')
+    parser.add_argument('--gui', action='store_true', help='open the live display and controls')
     args = parser.parse_args()
+    if args.gui and (args.keys or args.save):
+        parser.error('use the window to send keys and save checkpoints in GUI mode')
     if args.ms <= 0 or args.disk.suffix.lower() not in ('.dsk', '.do'):
         parser.error('provide a DOS-order disk and positive duration')
     if args.break_pc and not re.fullmatch('[0-9A-Fa-f]{1,4}', args.break_pc):
@@ -82,15 +85,21 @@ def main():
     identity = hashlib.sha256(''.join(sha(p) for p in
                               (binary, WORK / 'ram.bin', WORK / 'disk.bin')).encode()).hexdigest()[:16]
 
+    suffix = f'-{identity}-{int(args.writable)}.state'
+
     def state(name):
         if not name:
             return ''
         if not re.fullmatch(r'[A-Za-z0-9_-]+', name):
             parser.error('use letters, numbers, underscores or hyphens for checkpoint names')
-        return f'{name}-{identity}-{int(args.writable)}.state'
+        return name + suffix
 
     if args.load and not (WORK / state(args.load)).exists():
         parser.error('no matching checkpoint for this build, disk, firmware and write mode')
+    if args.gui:
+        from iie_window import show
+        show(binary, WORK, args, suffix)
+        return
     subprocess.run([binary, str(args.ms), str(int(args.writable)), args.keys,
                     state(args.load), state(args.save), args.break_pc or '-1'], cwd=WORK, check=True)
     memory = (WORK / 'ram.out').read_bytes()
