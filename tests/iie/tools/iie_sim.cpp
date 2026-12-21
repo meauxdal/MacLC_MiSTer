@@ -12,6 +12,7 @@ using namespace std;
 constexpr uint64_t khz = 32500;
 static Viie_sim m;
 static uint8_t ram[262144], disk[234496];
+static uint8_t saved[5]; // A, X, Y, P, S at $C078-$C07C
 static uint64_t ticks;
 static uint32_t delay, words, phase, base;
 static bool reading, last_q7;
@@ -136,11 +137,35 @@ static void host(int offset, int value) {
 
 using Keys = vector<pair<uint64_t, int>>;
 
+static void monitor_service(int addr) {
+    int index = addr - 0xc078;
+    if (m.capture_status == 0xe1 && index < 5) {
+        host(0x19, saved[index]);
+        return;
+    }
+    if (m.capture_status != 0xe0 || !m.writing)
+        throw runtime_error("unexpected monitor access");
+    if (index < 5) {
+        saved[index] = m.data;
+    } else {
+        event("service");
+        if (m.data != 6) throw runtime_error("unsupported monitor service");
+        // CODE 5/6 $1F38: translate Delete and flag right arrow for the monitor.
+        if (saved[0] == 0xff) saved[0] = 0x88;
+        saved[3] = (saved[3] & 0xfd) | (saved[0] == 0x95 ? 2 : 0);
+    }
+    host(0x0c, 0);
+}
+
 static void run(uint64_t end, const Keys& input) {
     size_t next = 0;
     while (ticks < end && !stopped) {
         if (m.capture_valid) {
             int addr = m.capture_address;
+            if (addr >= 0xc078 && addr <= 0xc07d) {
+                monitor_service(addr);
+                continue;
+            }
             if (m.capture_status == 0x80 || addr == 0xc0e8 || addr == 0xc0e9) {
                 event(m.capture_status == 0x80 ? "reset" : "motor");
                 host(32, addr == 0xc0e9 ? 0xb8 : 0xa8);
@@ -161,6 +186,7 @@ static void save(const char* path) {
     out << ticks << delay << words << phase << base << reading << last_q7 << m;
     out.write(ram, sizeof ram);
     out.write(disk, sizeof disk);
+    out.write(saved, sizeof saved);
     out.close();
 }
 
@@ -209,6 +235,7 @@ int main(int argc, char** argv) try {
         in >> ticks >> delay >> words >> phase >> base >> reading >> last_q7 >> m;
         in.read(ram, sizeof ram);
         in.read(disk, sizeof disk);
+        in.read(saved, sizeof saved);
         in.close();
         end += ticks;
         for (auto& key : input) key.first += ticks;

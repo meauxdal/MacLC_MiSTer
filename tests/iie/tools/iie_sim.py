@@ -16,6 +16,19 @@ WORK = ROOT / 'tmp/sim'
 OBJ = WORK / 'obj'
 
 
+def runtime_memory():
+    memory = boot_memory()
+    decoded = ROOT / 'local/experiments/firmware-memory/decoded'
+    # Install the Startup interrupt receiver and vectors, retaining the slot 6 reset entry.
+    for resource, offset, size in ((2607, 0x5000, 102), (2611, 0x7ffa, 6)):
+        data = (decoded / f'Monx_{resource}.decoded.bin').read_bytes()
+        if len(data) != size + 6 or struct.unpack_from('<HH', data, 2) != (offset, size):
+            raise ValueError(f'unexpected Monx {resource} layout')
+        memory[0x20000 + offset:0x20000 + offset + size] = data[6:]
+    memory[0x27ffc:0x27ffe] = memory[0x23ffc:0x23ffe]
+    return memory
+
+
 def convert(image):
     if len(image) != 143360:
         raise ValueError('expected a 140 KiB DOS-order disk')
@@ -70,7 +83,7 @@ def main():
             parser.error('key times must be ordered and within the run')
         last = when
     WORK.mkdir(parents=True, exist_ok=True)
-    (WORK / 'ram.bin').write_bytes(boot_memory())
+    (WORK / 'ram.bin').write_bytes(runtime_memory())
     (WORK / 'disk.bin').write_bytes(convert(args.disk.read_bytes()))
     print(f'{args.disk} sha256={sha(args.disk)} output={WORK}', flush=True)
     cpp = ROOT / 'tools/iie_sim.cpp'

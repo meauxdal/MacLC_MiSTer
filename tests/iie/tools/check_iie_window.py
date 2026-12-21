@@ -5,7 +5,7 @@ import tempfile
 import time
 import tkinter as tk
 
-from iie_sim import OBJ, WORK
+from iie_sim import OBJ, WORK, runtime_memory
 from iie_window import Window
 
 
@@ -15,11 +15,10 @@ def main():
         raise SystemExit('Build with iie_sim.py first')
     with tempfile.TemporaryDirectory(dir=WORK) as tmp:
         work = Path(tmp)
-        ram = bytearray(262144)
-        for vector in (0x23ffc, 0x27ffc):
-            ram[vector:vector + 2] = bytes.fromhex('00 c6')
-        # Poll the keyboard, put the key on text page 1, clear the strobe and repeat.
-        code = bytes.fromhex('2c 51 c0 ad 00 c0 10 fb 8d 00 04 2c 10 c0 4c 03 c6')
+        ram = runtime_memory()
+        # Poll, call service 6 with Z set only for K, store returned A and P, clear the strobe.
+        code = bytes.fromhex('2c 51 c0 ad 00 c0 10 fb c9 cb 02 06 '
+                             '8d 00 04 08 68 8d 01 04 2c 10 c0 4c 03 c6')
         ram[0x2c600:0x2c600 + len(code)] = code
         (work / 'ram.bin').write_bytes(ram)
         (work / 'disk.bin').write_bytes(bytes(234496))
@@ -42,7 +41,9 @@ def main():
             wait()
             assert 'polling' in window.note['text']
             memory, switches, _ = window.screen.previous
-            assert switches & 2 and memory[0x400] == ord(key) | 128
+            expected = 0x88 if key == '\x7f' else ord(key) | 128
+            assert switches & 2 and memory[0x400] == expected
+            assert bool(memory[0x401] & 2) == (key == '\x15')
 
         try:
             wait()
@@ -54,6 +55,8 @@ def main():
             window.load()
             wait()
             assert before == (window.screen.previous, window.cpu['text'])
+            type_key('\x15')
+            type_key('\x7f')
             for mode in (0, 4, 0x24, 0x64, 0xc4):
                 window.screen.draw(bytes(range(256)) * 96, mode, 0)
             child = window.child
