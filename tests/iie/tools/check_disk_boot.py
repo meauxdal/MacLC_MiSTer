@@ -10,8 +10,7 @@ from check_runtime import linux
 import woz_media
 
 
-def main():
-    WORK.mkdir(parents=True, exist_ok=True)
+def boot_memory():
     monitor = ROOT / 'local/experiments/firmware-memory/decoded/Monx_2606.payload.bin'
     # Original "5.25 Disk" slot 6 firmware: CNxx 5632 ($C600, Disk II ID bytes) and Monx 5632 ($C800 upload).
     p5 = ROOT / 'local/experiments/startup-protocol/code/CNxx_5632.bin'
@@ -32,6 +31,12 @@ def main():
     memory[0x23ffc:0x23ffe] = memory[0x27ffc:0x27ffe] = bytes.fromhex('00c6')
     memory[0x2c600:0x2c700] = boot_rom
     memory[0x2f000:0x2f000 + len(c8_upload) - 6] = c8_upload[6:]
+    return memory
+
+
+def main():
+    WORK.mkdir(parents=True, exist_ok=True)
+    memory = boot_memory()
     image = WORK / 'disk-boot.hex'
     image.write_text(''.join(f'{int.from_bytes(memory[i:i+2], "little"):04x}\n'
                              for i in range(0, len(memory), 2)), encoding='ascii')

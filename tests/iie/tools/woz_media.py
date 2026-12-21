@@ -54,7 +54,7 @@ def four_four(v):
     return bytes(((v >> 1) | 0xAA, v | 0xAA))
 
 
-def track_bits(track, boot=None):
+def track_bits(track, boot=None, sectors=None):
     bits = []
     def sync(count):
         for _ in range(count):
@@ -68,6 +68,8 @@ def track_bits(track, boot=None):
             four_four(VOLUME ^ track ^ sector) + b'\xde\xaa\xeb')
         sync(6)
         data = boot if boot is not None and track == 0 and sector == 0 else sector_data(track, sector)
+        if sectors is not None:
+            data = sectors(track, sector)
         put(b'\xd5\xaa\xad' + encode62(data) + b'\xde\xaa\xeb')
         sync(16)
     return bits
@@ -90,7 +92,7 @@ def write_schedule(track, salt):
     return out
 
 
-def build_woz(boot=None):
+def build_woz(boot=None, *, sectors=None):
     """WOZ2 image; boot, if given, replaces the 256 bytes of track 0 physical sector 0."""
     assert boot is None or len(boot) == 256
     info = struct.pack('<BBBBB32sBBBHHH', 2, 1, 0, 0, 1, b'MacLC IWM check'.ljust(32), 1, 1, 32, 0, 0,
@@ -102,7 +104,7 @@ def build_woz(boot=None):
                 tmap[q] = t
     entries, data = bytearray(), bytearray()
     for t in range(TRACKS):
-        bits = track_bits(t, boot)
+        bits = track_bits(t, boot, sectors)
         packed = bytearray((len(bits) + 7) // 8)
         for i, bit in enumerate(bits):
             packed[i >> 3] |= bit << (7 - (i & 7))

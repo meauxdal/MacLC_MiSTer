@@ -1,0 +1,102 @@
+#!/usr/bin/env python3
+"""Build and run the standalone card in WSL. See --help for examples."""
+import argparse
+import hashlib
+import re
+import struct
+import zlib
+from pathlib import Path
+import subprocess
+
+from check_disk_boot import boot_memory
+from prepare_runtime import CARD_QIP, ROOT, card_sources, sha
+from woz_media import build_woz
+
+WORK = ROOT / 'tmp/sim'
+OBJ = WORK / 'obj'
+
+
+def convert(image):
+    if len(image) != 143360:
+        raise ValueError('expected a 140 KiB DOS-order disk')
+    file_sector = (0, 7, 14, 6, 13, 5, 12, 4, 11, 3, 10, 2, 9, 1, 8, 15)
+
+    def sector(track, number):
+        start = (16 * track + file_sector[number]) * 256
+        return image[start:start + 256]
+
+    return build_woz(sectors=sector)
+
+
+def hires(memory, page):
+    """Monochrome main RAM HGR page for debugging, independent of video mode."""
+    def chunk(tag, data):
+        return struct.pack('>I', len(data)) + tag + data + struct.pack('>I', zlib.crc32(tag + data))
+
+    pixels = bytearray()
+    for y in range(192):
+        offset = page + (y % 8) * 1024 + (y // 8 % 8) * 128 + (y // 64) * 40
+        pixels.append(0)
+        for b in memory[offset:offset + 40]:
+            pixels.extend(255 * ((b >> bit) & 1) for bit in range(7))
+    return (b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', 280, 192, 8, 0, 0, 0, 0)) +
+            chunk(b'IDAT', zlib.compress(pixels)) + chunk(b'IEND', b''))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, epilog=
+        'Example: python3 tests/iie/tools/iie_sim.py tests/iie/tmp/sim/wolf.dsk --ms 3000')
+    parser.add_argument('disk', type=Path, help='140 KiB DOS-order .dsk or .do')
+    parser.add_argument('--ms', type=int, default=1000, help='simulated milliseconds')
+    parser.add_argument('--writable', action='store_true', help='volatile track writes only')
+    parser.add_argument('--keys', default='', help='timed ASCII hex keys, e.g. 1500:4e,2000:0d')
+    parser.add_argument('--save', help='checkpoint name')
+    parser.add_argument('--load', help='restore checkpoint; times relative to resume')
+    parser.add_argument('--break-pc', help='stop on hex instruction address')
+    args = parser.parse_args()
+    if args.ms <= 0 or args.disk.suffix.lower() not in ('.dsk', '.do'):
+        parser.error('provide a DOS-order disk and positive duration')
+    if args.break_pc and not re.fullmatch('[0-9A-Fa-f]{1,4}', args.break_pc):
+        parser.error('expected hexadecimal PC, e.g. 3700')
+    last = 0
+    for key in args.keys.split(',') if args.keys else []:
+        if not re.fullmatch('[0-9]+:[0-7]?[0-9a-fA-F]', key):
+            parser.error('expected time:ASCII keys, e.g. 0:0e,100:4b')
+        when = int(key.split(':')[0])
+        if not last <= when < args.ms:
+            parser.error('key times must be ordered and within the run')
+        last = when
+    WORK.mkdir(parents=True, exist_ok=True)
+    (WORK / 'ram.bin').write_bytes(boot_memory())
+    (WORK / 'disk.bin').write_bytes(convert(args.disk.read_bytes()))
+    print(f'{args.disk} sha256={sha(args.disk)} output={WORK}', flush=True)
+    cpp = ROOT / 'tools/iie_sim.cpp'
+    sources = [ROOT / 'tools/iie_sim.sv', *card_sources()]
+    binary = OBJ / 'Viie_sim'
+    if not binary.exists() or any(p.stat().st_mtime > binary.stat().st_mtime
+                                  for p in [*sources, cpp, CARD_QIP]):
+        with (WORK / 'build.log').open('w') as log:
+            subprocess.run(['verilator', '--cc', '--savable', '-Wno-fatal', '--top-module',
+                            'iie_sim', '--Mdir', OBJ, *sources, '--exe', cpp, '--build', '-j', '6'],
+                           stdout=log, stderr=subprocess.STDOUT, check=True)
+    identity = hashlib.sha256(''.join(sha(p) for p in
+                              (binary, WORK / 'ram.bin', WORK / 'disk.bin')).encode()).hexdigest()[:16]
+
+    def state(name):
+        if not name:
+            return ''
+        if not re.fullmatch(r'[A-Za-z0-9_-]+', name):
+            parser.error('use letters, numbers, underscores or hyphens for checkpoint names')
+        return f'{name}-{identity}-{int(args.writable)}.state'
+
+    if args.load and not (WORK / state(args.load)).exists():
+        parser.error('no matching checkpoint for this build, disk, firmware and write mode')
+    subprocess.run([binary, str(args.ms), str(int(args.writable)), args.keys,
+                    state(args.load), state(args.save), args.break_pc or '-1'], cwd=WORK, check=True)
+    memory = (WORK / 'ram.out').read_bytes()
+    for page in (1, 2):
+        (WORK / f'hgr{page}.png').write_bytes(hires(memory, page * 8192))
+
+
+if __name__ == '__main__':
+    main()
