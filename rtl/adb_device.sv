@@ -66,6 +66,7 @@ module adb_device(
 	reg  [9:0] keyRaw_s1, keyRaw_s2;
 	reg  [7:0] keyData;
 	reg        key_pending;
+	reg        capslock_held;
 
 	// ---- OSD chord injection ----
 	// Reset is the ADB power key, code $7F. The scan-code table uses $7F for
@@ -157,6 +158,7 @@ module adb_device(
 			mouseX <= 0; mouseY <= 0; mouseButton <= 0; mouse_evt <= 0; mouse_init <= 1'b1;
 			kstb_s1 <= ps2_key[10]; kstb_s2 <= ps2_key[10]; kstb_s3 <= ps2_key[10]; kstb_d <= ps2_key[10];
 			keyRaw_s1 <= 0; keyRaw_s2 <= 0; keyData <= 8'h7F; key_pending <= 0; capslock <= 0;
+			capslock_held <= 0;
 			osd_s1 <= 0; osd_s2 <= 0; osd_d <= 0; chord_busy <= 0; chord_cmd <= 0; chord_esc <= 0; chord_step <= 0; chord_timer <= 0;
 			mstb_s1 <= ps2_mouse[24]; mstb_s2 <= ps2_mouse[24]; mstb_s3 <= ps2_mouse[24]; mstb_d <= ps2_mouse[24];
 			mX_s1 <= 0; mX_s2 <= 0; mY_s1 <= 0; mY_s2 <= 0; mBtn_s1 <= 0; mBtn_s2 <= 0;
@@ -178,8 +180,14 @@ module adb_device(
 			key_pending <= 1'b0;
 			if (key_edge) begin
 				kstb_d <= kstb_s3;
-				if (capslock_key && press) capslock <= ~capslock;
-				key_pending <= 1'b1;
+				// ADB Caps Lock latches mechanically. Each tap sends one transition.
+				if (capslock_key) begin
+					capslock_held <= press;
+					if (press && !capslock_held) begin
+						capslock <= ~capslock;
+						key_pending <= 1'b1;
+					end
+				end else key_pending <= 1'b1;
 				case (key_sc) // Scan Code Set 2 -> ADB scan codes
 			  9'h000: keyData[6:0] <= 7'h7F;
 			  9'h001: keyData[6:0] <= 7'h65;	//F9
@@ -694,7 +702,7 @@ module adb_device(
 			  9'h1fe: keyData[6:0] <= 7'h7F;
 			  9'h1ff: keyData[6:0] <= 7'h7F;
 				endcase
-				keyData[7] <= ~press;   // 1 = key-up, 0 = key-down
+				keyData[7] <= capslock_key ? capslock : ~press;   // 1 = key-up
 			end
 
 			// push decoded key into the FIFO (one cycle after decode). Unmapped
