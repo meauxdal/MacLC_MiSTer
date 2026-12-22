@@ -41,6 +41,32 @@ def convert(image):
     return build_woz(sectors=sector)
 
 
+def disk_image(path):
+    image = path.read_bytes()
+    if path.suffix.lower() != '.woz':
+        return convert(image)
+    # The simulated SD device holds 458 blocks. Ignore only trailing metadata.
+    size = 234496
+    if image[:8] != b'WOZ2\xff\x0a\x0d\x0a' or image[12:16] != b'INFO' or image[21:22] != b'\x01':
+        raise ValueError('expected a 5.25-inch WOZ2 disk')
+    crc = int.from_bytes(image[8:12], 'little')
+    if crc and crc != zlib.crc32(image[12:]):
+        raise ValueError('WOZ checksum mismatch')
+    offset = 12
+    tracks_end = None
+    while offset < len(image):
+        tag = image[offset:offset + 4]
+        end = offset + 8 + int.from_bytes(image[offset + 4:offset + 8], 'little')
+        if end > len(image) or (end > size and (tag != b'META' or offset < size)):
+            raise ValueError('truncated WOZ or image exceeds simulator capacity')
+        if tag == b'TRKS':
+            tracks_end = end
+        offset = end
+    if tracks_end != size:
+        raise ValueError('expected a WOZ2 track area ending at byte 234496')
+    return image[:size]
+
+
 def hires(memory, page):
     """Monochrome main RAM HGR page for debugging, independent of video mode."""
     def chunk(tag, data):
@@ -59,7 +85,8 @@ def hires(memory, page):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, epilog=
         'Example: python3 tests/iie/tools/iie_sim.py tests/iie/tmp/sim/wolf.dsk --ms 3000')
-    parser.add_argument('disk', type=Path, help='140 KiB DOS-order .dsk or .do')
+    parser.add_argument('disk', type=Path, help='140 KiB DOS-order .dsk/.do or 458-block WOZ2')
+    parser.add_argument('--session', help='isolate build, saves and output in tmp/sim-<name>')
     parser.add_argument('--ms', type=int, default=1000, help='simulated milliseconds')
     parser.add_argument('--writable', action='store_true', help='volatile track writes only')
     parser.add_argument('--keys', default='', help='timed ASCII hex keys, e.g. 1500:4e,2000:0d')
@@ -70,8 +97,8 @@ def main():
     args = parser.parse_args()
     if args.gui and (args.keys or args.save):
         parser.error('use the window to send keys and save checkpoints in GUI mode')
-    if args.ms <= 0 or args.disk.suffix.lower() not in ('.dsk', '.do'):
-        parser.error('provide a DOS-order disk and positive duration')
+    if args.ms <= 0 or args.disk.suffix.lower() not in ('.dsk', '.do', '.woz'):
+        parser.error('provide a DSK, DO or WOZ disk and positive duration')
     if args.break_pc and not re.fullmatch('[0-9A-Fa-f]{1,4}', args.break_pc):
         parser.error('expected hexadecimal PC, e.g. 3700')
     last = 0
@@ -82,21 +109,30 @@ def main():
         if not last <= when < args.ms:
             parser.error('key times must be ordered and within the run')
         last = when
-    WORK.mkdir(parents=True, exist_ok=True)
-    (WORK / 'ram.bin').write_bytes(runtime_memory())
-    (WORK / 'disk.bin').write_bytes(convert(args.disk.read_bytes()))
-    print(f'{args.disk} sha256={sha(args.disk)} output={WORK}', flush=True)
+    if args.session is not None and not re.fullmatch('[A-Za-z0-9_-]+', args.session):
+        parser.error('use letters, numbers, underscores or hyphens for session names')
+    work = WORK.with_name(f'sim-{args.session}') if args.session else WORK
+    obj = work / 'obj'
+    try:
+        image = disk_image(args.disk)
+    except ValueError as exc:
+        parser.error(str(exc))
+    work.mkdir(parents=True, exist_ok=True)
+    (work / 'ram.bin').write_bytes(runtime_memory())
+    (work / 'disk.bin').write_bytes(image)
+    print(f'{args.disk} sha256={sha(args.disk)} output={work}', flush=True)
     cpp = ROOT / 'tools/iie_sim.cpp'
     sources = [ROOT / 'tools/iie_sim.sv', *card_sources()]
-    binary = OBJ / 'Viie_sim'
+    binary = obj / 'Viie_sim'
     if not binary.exists() or any(p.stat().st_mtime > binary.stat().st_mtime
                                   for p in [*sources, cpp, CARD_QIP]):
-        with (WORK / 'build.log').open('w') as log:
+        with (work / 'build.log').open('w') as log:
             subprocess.run(['verilator', '--cc', '--savable', '-Wno-fatal', '--top-module',
-                            'iie_sim', '--Mdir', OBJ, *sources, '--exe', cpp, '--build', '-j', '6'],
+                            'iie_sim', '--Mdir', obj, *sources, '--exe', cpp, '--build', '-j', '6',
+                            '-MAKEFLAGS', 'OPT_FAST=-O3'],
                            stdout=log, stderr=subprocess.STDOUT, check=True)
     identity = hashlib.sha256(''.join(sha(p) for p in
-                              (binary, WORK / 'ram.bin', WORK / 'disk.bin')).encode()).hexdigest()[:16]
+                              (binary, work / 'ram.bin', work / 'disk.bin')).encode()).hexdigest()[:16]
 
     suffix = f'-{identity}-{int(args.writable)}.state'
 
@@ -107,17 +143,17 @@ def main():
             parser.error('use letters, numbers, underscores or hyphens for checkpoint names')
         return name + suffix
 
-    if args.load and not (WORK / state(args.load)).exists():
+    if args.load and not (work / state(args.load)).exists():
         parser.error('no matching checkpoint for this build, disk, firmware and write mode')
     if args.gui:
         from iie_window import show
-        show(binary, WORK, args, suffix)
+        show(binary, work, args, suffix)
         return
     subprocess.run([binary, str(args.ms), str(int(args.writable)), args.keys,
-                    state(args.load), state(args.save), args.break_pc or '-1'], cwd=WORK, check=True)
-    memory = (WORK / 'ram.out').read_bytes()
+                    state(args.load), state(args.save), args.break_pc or '-1'], cwd=work, check=True)
+    memory = (work / 'ram.out').read_bytes()
     for page in (1, 2):
-        (WORK / f'hgr{page}.png').write_bytes(hires(memory, page * 8192))
+        (work / f'hgr{page}.png').write_bytes(hires(memory, page * 8192))
 
 
 if __name__ == '__main__':

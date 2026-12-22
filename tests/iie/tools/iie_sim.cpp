@@ -149,6 +149,11 @@ static void monitor_service(int addr) {
         saved[index] = m.data;
     } else {
         event("service");
+        if (m.data == 1) {
+            // Silent bell: acknowledge without changing saved registers.
+            host(0x0c, 0);
+            return;
+        }
         if (m.data != 6) throw runtime_error("unsupported monitor service");
         // CODE 5/6 $1F38: translate Delete and flag right arrow for the monitor.
         if (saved[0] == 0xff) saved[0] = 0x88;
