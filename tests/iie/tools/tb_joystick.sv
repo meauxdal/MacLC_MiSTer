@@ -2,13 +2,14 @@
 module tb_joystick;
     reg clk = 0, locked = 0, ready = 0;
     reg [15:0] axes = 0, addr = 0;
+    reg two_drives = 0;
     reg [5:0] joy = 0;
     reg [1:0] keys = 0;
     always #5 clk = !clk;
     maclc_iie_binding dut (
         .clk_sys(clk), .clk_mem(clk), .pll_locked(locked), .memory_ready(1'b1),
         .host_reset(1'b0), .runtime_mode(1'b1), .pds_as_n(1'b1),
-        .joystick(joy), .joystick_analog(axes)
+        .two_drives(two_drives), .joystick(joy), .joystick_analog(axes)
     );
     `define CARD dut.platform.card.card
 
@@ -102,6 +103,23 @@ module tb_joystick;
         check_port('hC063, 0);
         keys = 0;
         check_port('hC061, 0);
+        two_drives = 1;
+        joy = 6'b111001;
+        axes = 'h807F;
+        check_port('hC061, 0);
+        check_port('hC062, 0);
+        keys = 3;
+        check_port('hC061, 1);
+        check_port('hC062, 1);
+        addr = 'hC070;
+        tick(1);
+        addr = 'hC064;
+        tick(1407);
+        check_port('hC064, 1);
+        check_port('hC065, 1);
+        tick(1);
+        check_port('hC064, 0);
+        check_port('hC065, 0);
         $display("PASS IIe joystick");
         $finish;
     end

@@ -93,9 +93,7 @@ module emu
 		// IIe card 5.25 drives are slots 8 and 9 (needs updated Main)
 		"-;",
 		"S8,WOZDSKDO PO NIB2MG,IIe 5.25 Drive 1;",
-`ifdef MACLC_IIE_DRIVE2
-		"S9,WOZDSKDO PO NIB2MG,IIe 5.25 Drive 2;",
-`endif
+		"H4S9,WOZDSKDO PO NIB2MG,IIe 5.25 Drive 2;",
 		"-;",
 		"O4,Memory,2 MB,10 MB;",
 		"-;",
@@ -129,6 +127,7 @@ module emu
 		"P3RG,Restart IIe (Ctrl-Cmd-Reset);",
 		"P3RH,Option Panel (Ctrl-Cmd-Esc);",
 		"P3-;",
+		"P3OP,Y-cable,Drive + joystick,Two drives;",
 		"P3OK,ROM mapping,Automatic,Runtime;",
 `ifdef USE_IIE_OVERLAY
 		"P3O9,Trial overlay,On,Off;",
@@ -251,7 +250,8 @@ module emu
 	reg [31:0] cfg = 0;
 	always @(posedge clk_sys) if (~n_reset) cfg <= status;
 	// Settings that wait for reset; excludes unused bits and momentary actions.
-	localparam [31:0] CFG_MASK = 32'hFDCC0410;
+	localparam [31:0] CFG_MASK = 32'hFFCC0410;
+	wire iie_two_drives = cfg[25];
 	// OSD Floppy Write Protect, a write-protect tab for the Mac floppy and the
 	// IIe drives. Folded into each drive's read-only flag, which it latches at
 	// its own mount, so it needs no reset and stays out of CFG_MASK.
@@ -667,8 +667,8 @@ module emu
 		.buttons(buttons),
 		.status(status),
 		// Menumask: 0 = no pending changes; 1 = MT32-pi off; 2 = Munt ROM
-		// hidden (off or FluidSynth); 3 = SoundFont hidden (off or Munt).
-		.status_menumask({12'd0, status[24] | ~status[26], status[24] | status[26], status[24], osd_pending}),
+		// hidden (off or FluidSynth); 3 = SoundFont hidden (off or Munt); 4 = drive 2 hidden.
+		.status_menumask({11'd0, ~iie_two_drives, status[24] | ~status[26], status[24] | status[26], status[24], osd_pending}),
 
 		// MT32-pi "Show Info = Yes" OSD popup (CONF_STR "I," strings, 1-based)
 		.info_req(mt32_info_req),
@@ -3371,7 +3371,7 @@ module emu
     wire [22:0] iie_iwm_control;
     wire [11:0] iie_iwm_drive;
     maclc_iie_binding #(.IWM_BACKEND(1'b1)) iie_card (
-        .joystick(joystick_0[5:0]), .joystick_analog(joystick_l_analog_0),
+        .two_drives(iie_two_drives), .joystick(joystick_0[5:0]), .joystick_analog(joystick_l_analog_0),
         .clk_sys(clk_sys), .clk_mem(clk_mem), .pll_locked(pll_locked),
         .memory_ready(iie_memory_ready), .host_reset(!_cpuReset),
         .pds_address(cpuAddr), .pds_fc(cpuFC), .pds_as_n(_cpuAS),
@@ -3391,14 +3391,8 @@ module emu
     assign sd_wr [VD_SPARE]      = 1'b0;
     assign sd_buff_din[VD_SPARE] = 16'd0;
 
-    // Slot 9 is reserved for builds with a second IIe drive.
-    card_iwm_backend #(
-`ifdef MACLC_IIE_DRIVE2
-        .DRIVE2(1'b1)
-`else
-        .DRIVE2(1'b0)
-`endif
-    ) iie_drive (
+    card_iwm_backend #(.SWITCHABLE_DRIVE2(1'b1)) iie_drive (
+        .drive2_connected(iie_two_drives),
         .clk(clk_sys), .cold_reset(!pll_locked_s),
         .control(iie_iwm_control), .drive(iie_iwm_drive),
         .write_protect(1'b0), .active(), .debug(iie_drive_debug), .scan_debug(iie_scan_debug),

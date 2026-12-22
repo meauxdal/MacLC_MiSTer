@@ -23,6 +23,7 @@ module maclc_iie_binding #(
     input wire [15:0] native_dout,
     output wire [22:0] iwm_control,
     input wire [11:0] iwm_drive,
+    input wire two_drives,
     input wire [5:0] joystick,
     input wire [15:0] joystick_analog
 );
@@ -87,8 +88,8 @@ module maclc_iie_binding #(
         .fault(diagnostic_fault), .boundary(diagnostic_boundary), .card_cpu_address(cpu_bus), .instruction_address(cpu_pc), .capture_valid(cap_valid), .capture_status(cap_status),
         .capture_address(cap_address), .capture_data(cap_data), .capture_count(cap_count), .cpu_completed(cpu_count), .debug_state(debug_state), .debug_trace(debug_trace),
         .iwm_control(iwm_control), .iwm_drive(iwm_drive),
-        .game_x(axis(joystick_analog[7:0], joystick[1:0])),
-        .game_y(axis(joystick_analog[15:8], joystick[3:2])),
-        .game_buttons(joystick[5:4])
+        .game_x(two_drives ? 8'd128 : axis(joystick_analog[7:0], joystick[1:0])),
+        .game_y(two_drives ? 8'd128 : axis(joystick_analog[15:8], joystick[3:2])),
+        .game_buttons(two_drives ? 2'b00 : joystick[5:4])
     );
 endmodule
