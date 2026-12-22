@@ -131,6 +131,10 @@ module emu
 		"P3OK,ROM mapping,Automatic,Runtime;",
 `ifdef USE_IIE_OVERLAY
 		"P3O9,Trial overlay,On,Off;",
+`else
+`ifndef MAC_TV525
+		"P3O9,Drive and Caps LEDs,On,Off;",
+`endif
 `endif
 
 		"P4,Advanced;",
@@ -742,6 +746,8 @@ module emu
 `endif
 
     wire [23:0] native_rgb;
+    wire [1:0] iie_motor, iie_activity;
+    wire iie_display;
 `ifdef USE_IIE_OVERLAY
     iie_status_overlay iie_status (
         .clk_sys(clk_sys), .clk_vid(clk_vid), .reset(!pll_locked),
@@ -752,8 +758,15 @@ module emu
         .red_in(hud_vga_r), .green_in(hud_vga_g), .blue_in(hud_vga_b),
         .red_out(native_rgb[23:16]), .green_out(native_rgb[15:8]), .blue_out(native_rgb[7:0])
     );
-`else
+`elsif MAC_TV525
     assign native_rgb = {hud_vga_r, hud_vga_g, hud_vga_b};
+`else
+    iie_led_overlay iie_leds (
+        .clk_sys(clk_sys), .clk_vid(clk_vid), .reset_sys(!pll_locked_s),
+        .enable(!status[9]), .motor(iie_motor), .activity(iie_activity), .capslock(capslock),
+        .ce_pixel(v8_ce_pix), .de(v8_de), .vblank(v8_vblank), .iie_mode(iie_display),
+        .rgb_in({hud_vga_r, hud_vga_g, hud_vga_b}), .rgb_out(native_rgb)
+    );
 `endif
 
     // ---- DDR3 PORT --------------------------------------------------------
@@ -1103,6 +1116,7 @@ module emu
 	wire v8_ce_pix;
     wire v8_native_line, v8_native_frame;
     wire [9:0] v8_native_width;
+    assign iie_display = v8_native_width == 10'd560;
     wire [8:0] v8_native_height;
 	wire [7:0] v8_vga_r, v8_vga_g, v8_vga_b;
 	wire [7:0] ariel_pixel_addr;
@@ -3391,11 +3405,15 @@ module emu
     assign sd_wr [VD_SPARE]      = 1'b0;
     assign sd_buff_din[VD_SPARE] = 16'd0;
 
+    wire iie_drive_active;
+    assign iie_motor = {iie_drive_active && iie_iwm_control[5] && iie_two_drives,
+                        iie_drive_active && !iie_iwm_control[5]};
+    assign iie_activity = sd_rd[VD_IIE_DRIVE2:VD_IIE_DRIVE1] | sd_wr[VD_IIE_DRIVE2:VD_IIE_DRIVE1];
     card_iwm_backend #(.SWITCHABLE_DRIVE2(1'b1)) iie_drive (
         .drive2_connected(iie_two_drives),
         .clk(clk_sys), .cold_reset(!pll_locked_s),
         .control(iie_iwm_control), .drive(iie_iwm_drive),
-        .write_protect(1'b0), .active(), .debug(iie_drive_debug), .scan_debug(iie_scan_debug),
+        .write_protect(1'b0), .active(iie_drive_active), .debug(iie_drive_debug), .scan_debug(iie_scan_debug),
         .sd_lba({sd_lba[VD_IIE_DRIVE2], sd_lba[VD_IIE_DRIVE1]}),
         .sd_rd({sd_rd[VD_IIE_DRIVE2], sd_rd[VD_IIE_DRIVE1]}),
         .sd_wr({sd_wr[VD_IIE_DRIVE2], sd_wr[VD_IIE_DRIVE1]}),
