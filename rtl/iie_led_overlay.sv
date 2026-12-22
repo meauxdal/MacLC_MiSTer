@@ -10,7 +10,9 @@ module iie_led_overlay #(
 );
     localparam integer BITS = $clog2(HOLD_CYCLES + 1);
     wire [1:0] bright;
-    for (genvar n = 0; n < 2; n = n + 1) begin : drives
+    genvar n;
+    generate
+    for (n = 0; n < 2; n = n + 1) begin : drives
         reg [BITS-1:0] hold_count = 0;
         always @(posedge clk_sys) begin
             if (reset_sys) hold_count <= 0;
@@ -19,6 +21,7 @@ module iie_led_overlay #(
         end
         assign bright[n] = hold_count != 0;
     end
+    endgenerate
 
     reg [5:0] leds = 0;
     always @(posedge clk_sys)
