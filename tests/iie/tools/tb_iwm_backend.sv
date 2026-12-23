@@ -133,7 +133,7 @@ module tb_iwm_backend;
         end
     endtask
 
-    string image_path, out_path, write_path;
+    string image_path, out_path, write_path, final_path;
     integer wfd, wbyte, wclocks, wcount = 0, reads_before;
     reg drive2;
     initial begin
@@ -226,6 +226,7 @@ module tb_iwm_backend;
         end
         $fwrite(fd, "REQUESTS %0d MAXBLOCKS %0d\n", requests, max_blocks);
         $fclose(fd);
+        if ($value$plusargs("final=%s", final_path)) $writememh(final_path, image0);
         $display("DONE");
         $finish;
     end

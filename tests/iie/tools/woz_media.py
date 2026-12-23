@@ -5,6 +5,7 @@ import zlib
 
 TRACKS = 35
 TRACK_BLOCKS = 13
+WOZ1_TRKS, WOZ1_TRACK, WOZ1_BITSTREAM = 256, 6656, 6646
 NIBBLES = bytes.fromhex(
     '96979a9b9d9e9fa6a7abacadaeafb2b3b4b5b6b7b9babbbcbdbebfcbcdcecfd3'
     'd6d7d9dadbdcdddedfe5e6e7e9eaebecedeeeff2f3f4f5f6f7f9fafbfcfdfeff')
@@ -117,6 +118,30 @@ def build_woz(boot=None, *, sectors=None):
     assert 12 + len(body) == 1536
     body += data
     return b'WOZ2\xff\x0a\x0d\x0a' + struct.pack('<I', zlib.crc32(body)) + body
+
+
+def build_woz1():
+    """WOZ1 image with the same tracks as build_woz, plus a trailing META chunk."""
+    info = struct.pack('<BBBBB32s', 1, 1, 0, 0, 1, b'MacLC IWM check'.ljust(32)).ljust(60, b'\0')
+    tmap = bytearray([0xFF] * 160)
+    data = bytearray()
+    for t in range(TRACKS):
+        for q in (4 * t - 1, 4 * t, 4 * t + 1):
+            if 0 <= q < 160:
+                tmap[q] = t
+        bits = track_bits(t)
+        packed = bytearray((len(bits) + 7) // 8)
+        for i, bit in enumerate(bits):
+            packed[i >> 3] |= bit << (7 - (i & 7))
+        assert len(packed) <= WOZ1_BITSTREAM
+        data += packed.ljust(WOZ1_BITSTREAM, b'\0')
+        data += struct.pack('<HHHBBH', len(packed), len(bits), 0xFFFF, 0, 0, 0)
+    body = (b'INFO' + struct.pack('<I', 60) + info + b'TMAP' + struct.pack('<I', 160) + tmap +
+            b'TRKS' + struct.pack('<I', len(data)) + data)
+    assert 12 + len(body) == WOZ1_TRKS + TRACKS * WOZ1_TRACK
+    meta = b'title\tMacLC IWM check\n'.ljust(256 - 8, b'\n')
+    body += b'META' + struct.pack('<I', len(meta)) + meta
+    return b'WOZ1\xff\x0a\x0d\x0a' + struct.pack('<I', zlib.crc32(body)) + body
 
 
 def sectors(stream):

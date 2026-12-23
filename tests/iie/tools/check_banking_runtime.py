@@ -57,6 +57,10 @@ def main():
     load(0x51)
     access(0xd000, True)
     report(0xd000, 0x51)
+    # Stores to the slot ROM space complete without effect or a fault.
+    access(0xc680, True)
+    access(0xca78, True)
+    report(0xd000, 0x51)
 
     access(0xc083)
     access(0xc083)
@@ -143,7 +147,7 @@ def main():
     delayed = run([*command, '+latency=73'])
     controls = {}
     for name, failure in (('status-control', 'bank result 0 '),
-                          ('rom-control', 'bank result 36 ')):
+                          ('rom-control', 'bank result 37 ')):
         result = run_process([*command, '+' + name])
         assert result.returncode != 0 and failure in result.stdout, result.stdout + result.stderr
         controls[name] = result.stdout
