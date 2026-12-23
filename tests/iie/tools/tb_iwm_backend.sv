@@ -69,7 +69,9 @@ module tb_iwm_backend;
                 requests = requests + 1;
                 if (blocks > max_blocks) max_blocks = blocks;
             end
+            // hps_io clears the address on the command word that raises ack.
             sd_ack[k] <= 1;
+            sd_buff_addr <= 0;
             for (i = 0; i < 256 * blocks; i = i + 1) begin
                 sd_buff_addr <= i;
                 if (reading) begin
@@ -81,6 +83,8 @@ module tb_iwm_backend;
                 end else begin
                     repeat (12) @(posedge clk);
                     word = sd_buff_din[16 * k +: 16];
+                    // Each word read steps the address, so a block ends at 256.
+                    sd_buff_addr <= i + 1;
                     if (k == 0) {image0[base + 2 * i + 1], image0[base + 2 * i]} = word;
                     else {image1[base + 2 * i + 1], image1[base + 2 * i]} = word;
                 end
