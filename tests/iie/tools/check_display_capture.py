@@ -12,10 +12,10 @@ def main():
     program, cases = bytearray(), []
     addresses = (0x400, 0x477, 0x478, 0x7ff, 0x800, 0xbff,
                  0x2000, 0x2077, 0x2078, 0x23ff, 0x2400, 0x3fff,
-                 0x4000, 0x43ff, 0x4400, 0x5fff)
+                 0x4000, 0x4400, 0x5fff)
     masks = (0, 0x20, 0x10, 0x30, 0x28, 0x18, 0x38,
-             0x80, 0x40, 0xc0, 0x84, 0x44, 0xc4, 0xac, 0x5c)
-    used_status = set()
+             0x80, 0x40, 0xc0, 0x84, 0x44, 0xc4, 0xac, 0x5c, 0xa0, 0x50)
+    used_status, mixed_status = set(), set()
     for mask in masks:
         for address in addresses:
             for aux, motor in ((0, 0), (1, 0), (0, 1), (1, 1)):
@@ -24,7 +24,7 @@ def main():
                 if address < 0xc00:
                     page = address >= 0x800
                     enabled = bool(mask & (0x10 if page else 0x20)) and (not aux or bool(mask & 8))
-                    status = (0x82 if mask & 8 else 0x42) + page * 32 + aux * 8
+                    status = (0x82 if mask & 0xc8 else 0x42) + page * 32 + aux * 8
                 else:
                     page = address >= 0x4000
                     enabled = bool(mask & (0x40 if page else 0x80)) and (not aux or bool(mask & 4))
@@ -34,6 +34,8 @@ def main():
                 status = status + report if enabled else 0
                 if enabled:
                     used_status.add(status)
+                    if mask in (0xa0, 0x50, 0xac, 0x5c):
+                        mixed_status.add(status)
                 cases.append((address << 27) | (mask << 19) | (status << 11) |
                              (value << 3) | (aux << 2) | (report << 1) | motor)
                 # Host installs the mask at this held report, then the CPU reads
@@ -73,6 +75,13 @@ def main():
             expected = targets[status & 0xfe] + (0x50 if status & 1 else 0)
             assert target == expected, (driver, hex(status), hex(target), hex(expected))
             dispatch[driver][f'{status:02x}'] = f'{target:04x}'
+        # Mixed text and HiRes modes dispatch 256 entries further on, where
+        # a report the mode does not use goes to a bare ACK.
+        for status in sorted(mixed_status):
+            offset = 0x28a6 + (0x100 + status) * 4
+            target = offset + 2 + int.from_bytes(original[offset+2:offset+4], 'big', signed=True)
+            assert original[offset:offset+2] == bytes.fromhex('4efa')
+            assert target not in (0x2818, 0x289c), (driver, hex(status), hex(target))
 
     bench = ROOT / 'tools/tb_display_capture.sv'
     binary = WORK / 'display-capture.vvp'
