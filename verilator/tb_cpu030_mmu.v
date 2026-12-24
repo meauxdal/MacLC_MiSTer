@@ -6,14 +6,20 @@
 // request drops. +ROM names a hex file of 16-bit words. Every bus cycle is
 // printed. +STOP=<hex address> ends the run when an instruction fetch reaches
 // it (PASS); +CLKS limits the run.
+// +define+REAL_SDRAM (with TB_NO_TRISTATE) runs it on rtl/sdram.v and a chip
+// model instead.
 `timescale 1ns/1ps
 
 module tb_cpu030_mmu;
 	reg clk = 0;
 	reg clk_cpu = 0;
-	always #15.384 begin
-		clk = ~clk;
-		if (clk) clk_cpu = ~clk_cpu;
+	reg clk64 = 0;
+	always #7.692 begin
+		clk64 = ~clk64;
+		if (clk64) begin
+			clk = ~clk;
+			if (clk) clk_cpu = ~clk_cpu;
+		end
 	end
 	reg [1:0] phase = 0;
 	always @(posedge clk) phase <= phase + 1'd1;
@@ -51,6 +57,7 @@ module tb_cpu030_mmu;
 		q_d   <= dout;
 		oe_d  <= q_oe && !done;
 		if (!as_n && a[23:20] == 4'hA) overlay <= 0;
+`ifndef REAL_SDRAM
 		if (!(q_oe || q_we)) done <= 0;
 		else if (!done && q_we) begin
 			if (q_ds[1]) ram_mem[q_a][15:8] <= q_d[15:8];
@@ -64,7 +71,45 @@ module tb_cpu030_mmu;
 			rdata <= q_rom ? rom_mem[q_a[17:0]] : ram_mem[q_a];
 			done  <= 1;
 		end
+`endif
 	end
+
+`ifdef REAL_SDRAM
+	// rtl/sdram.v and a CL2 chip in place of the model above.
+	wire        sd_cs, sd_we_n, sd_ras, sd_cas, sd_ready;
+	wire [12:0] sd_addr;
+	wire  [1:0] sd_dqm, sd_ba;
+	wire [15:0] sd_o, s_dout;
+	reg  [15:0] sd_i = 0;
+	wire        s_done;
+	always @* begin done = s_done; rdata = s_dout; end
+	sdram sd (
+		.sd_clk(), .sd_data(sd_o), .sd_data_in(sd_i), .sd_addr(sd_addr), .sd_dqm(sd_dqm), .sd_ba(sd_ba),
+		.sd_cs(sd_cs), .sd_we(sd_we_n), .sd_ras(sd_ras), .sd_cas(sd_cas),
+		.memory_ready(sd_ready), .init(1'b0), .clk_64(clk64), .clk_8(!phase[1]),
+		.din(q_d), .dout(), .addr({2'b0, q_rom, q_rom ? {3'b0, q_a[17:0]} : q_a}), .ds(q_ds), .oe(q_oe), .we(q_we),
+		.flp_win(1'b0), .flp_addr(24'd0), .flp_guard(1'b0),
+		.dl_req(1'b0), .dl_slot(1'b0), .dl_addr(24'd0), .dl_din(16'd0), .dl_ack(),
+		.eth_req(1'b0), .eth_we(1'b0), .eth_addr(24'd0), .eth_din(16'd0), .eth_ack(), .eth_dout(),
+		.cpu_done(s_done), .cpu_dout(s_dout));
+	reg  [11:0] row [0:3];
+	reg  [21:0] rw_a;
+	reg   [1:0] lat = 0;
+	wire [21:0] ca = {sd_ba, row[sd_ba], sd_addr[7:0]};
+	always @(posedge clk64) begin
+		case ({sd_cs, sd_ras, sd_cas, sd_we_n})
+			4'b0011: row[sd_ba] <= sd_addr[11:0];
+			4'b0101: begin rw_a <= ca; lat <= 2; end
+			4'b0100: begin
+				if (!sd_dqm[1]) ram_mem[ca[20:0]][15:8] <= sd_o[15:8];
+				if (!sd_dqm[0]) ram_mem[ca[20:0]][7:0]  <= sd_o[7:0];
+			end
+			default: ;
+		endcase
+		if (lat != 0 && {sd_cs, sd_ras, sd_cas, sd_we_n} != 4'b0101) lat <= lat - 1'd1;
+		if (lat == 1) sd_i <= rw_a[21] ? rom_mem[rw_a[17:0]] : ram_mem[rw_a[20:0]];
+	end
+`endif
 
 `ifndef MACLCII_TG68K
 	wire phi2_due;
@@ -97,6 +142,10 @@ module tb_cpu030_mmu;
 		for (n = 0; n < 2097152; n = n + 1) ram_mem[n] = 0;
 		n = 0;
 		repeat (32) @(posedge clk);
+`ifdef REAL_SDRAM
+		wait (sd_ready);
+		@(posedge clk);
+`endif
 		reset <= 0;
 	end
 	always @(posedge clk) if (!reset) begin
