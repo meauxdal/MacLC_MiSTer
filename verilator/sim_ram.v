@@ -73,9 +73,12 @@ always @(posedge clk) begin
 	// !flp_win: with the Phase-C un-slotted _ramWE a pending CPU write's
 	// `we` can be high during a floppy fetch window while `addr` is the
 	// FLOPPY image address — committing then would corrupt the disk image.
+	// !flp_guard: `addr` is registered and flp_win is not, so for one clk
+	// after a window `addr` is still the floppy address. flp_guard is
+	// registered with it.
 	// (The FPGA controller is safe by construction: flp accesses force
 	// we_latch=0 and CPU starts are blocked during windows.)
-	if (we && |ds && !flp_win) begin
+	if (we && |ds && !flp_win && !flp_guard) begin
 		if (ds[1]) mem[addr[22:0]][15:8] <= din[15:8];
 		if (ds[0]) mem[addr[22:0]][7:0]  <= din[7:0];
 		wr_count <= wr_count + 1;
