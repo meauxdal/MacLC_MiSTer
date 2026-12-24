@@ -1,15 +1,20 @@
 // tb_cpu030_mmu.v - the LC II's 68030 through the ROM's MMU turn-on.
 //
-// Runs tg68k_030 against a memory model with sdram.v's CPU handshake: the
-// request bundle is registered once, a write takes its byte enables with the
-// request, and cpu_done holds until the request drops. +ROM names a hex file
-// of 16-bit words. Every bus cycle is printed. +STOP=<hex address> ends the
-// run when an instruction fetch reaches it (PASS); +CLKS limits the run.
+// Runs mc68030_lcii, or tg68k_030 with MACLCII_TG68K, against a memory model
+// with sdram.v's CPU handshake: the request bundle is registered once, a write
+// takes its byte enables with the request, and cpu_done holds until the
+// request drops. +ROM names a hex file of 16-bit words. Every bus cycle is
+// printed. +STOP=<hex address> ends the run when an instruction fetch reaches
+// it (PASS); +CLKS limits the run.
 `timescale 1ns/1ps
 
 module tb_cpu030_mmu;
 	reg clk = 0;
-	always #15.384 clk = ~clk;
+	reg clk_cpu = 0;
+	always #15.384 begin
+		clk = ~clk;
+		if (clk) clk_cpu = ~clk_cpu;
+	end
 	reg [1:0] phase = 0;
 	always @(posedge clk) phase <= phase + 1'd1;
 	reg reset = 1;
@@ -61,6 +66,15 @@ module tb_cpu030_mmu;
 		end
 	end
 
+`ifndef MACLCII_TG68K
+	wire phi2_due;
+	mc68030_lcii cpu (
+		.clk(clk), .clk_cpu(clk_cpu), .reset(reset), .phi1(!phi2_due), .phi2(phi2_due), .phi2_due(phi2_due),
+		.addr(a), .fc(fc), .as_n(as_n), .uds_n(uds_n), .lds_n(lds_n), .rw_n(rw), .longword(),
+		.dout(dout), .din(mem ? rdata : 16'hFFFF), .dtack_n(dtack_n), .berr(berr),
+		.cacheable(mem && !overlay), .ipl(3'b111), .reset_n(rst_n),
+		.E_PosClkEn(), .E_NegClkEn(), .vma_n(), .vpa_n(1'b1), .busstate(busstate));
+`else
 	tg68k_030 cpu (
 		.clk(clk), .reset(reset), .phi1(!phase[0]), .phi2(phase[0]),
 		.cpu(2'b10), .cpu_turbo(1'b0), .ram_size_bytes(27'd0), .fill_data_valid(1'b0),
@@ -69,6 +83,7 @@ module tb_cpu030_mmu;
 		.vma_n(), .vpa_n(1'b1), .br_n(1'b1), .bg_n(), .bgack_n(1'b1),
 		.ipl(3'b111), .berr(berr), .din(mem ? rdata : 16'hFFFF), .dout(dout),
 		.longword(), .addr(a), .busstate(busstate));
+`endif
 
 	reg [1023:0] f;
 	reg   [31:0] stop;

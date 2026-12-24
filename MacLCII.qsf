@@ -1,7 +1,11 @@
 # Mac LC II: the LC with a 68030 and 4 MB on the board.
 source MacLC.qsf
 set_global_assignment -name VERILOG_MACRO "MACLCII=1"
+set_global_assignment -name QIP_FILE rtl/cpu/mc68030.qip
+set_global_assignment -name VERILOG_FILE rtl/pll_lcii.v
+# The first 68030, TG68K with an MMU. Uncomment the macro to build with it.
 set_global_assignment -name QIP_FILE rtl/tg68k_030/TG68K_030.qip
+# set_global_assignment -name VERILOG_MACRO "MACLCII_TG68K=1"
 set_global_assignment -name SDC_FILE MacLCII.sdc
 
 # The 68030 leaves no room for these beside the IIe card.

@@ -281,6 +281,9 @@ int verilate() {
 
 		// Set system clock in core
 		VERTOPINTERN->clk_sys = clk_sys.clk;
+#ifdef MACLCII
+		if (clk_sys.IsRising()) VERTOPINTERN->clk_cpu = !VERTOPINTERN->clk_cpu;
+#endif
 
 		// Set machine configuration (Mac LC only)
 		VERTOPINTERN->cfg_cpuType = cfg_cpuType;

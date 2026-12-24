@@ -8,6 +8,9 @@
 module emu
 (
 	input         clk_sys,
+`ifdef MACLCII
+	input         clk_cpu,   // half of clk_sys, rising with it
+`endif
 	input         reset,
 
 	// PS2 keyboard/mouse
@@ -226,7 +229,7 @@ module emu
 	wire E_rising, E_falling;
 	wire [2:0] _cpuIPL;       // final IPL to CPU (Level-7 NMI applied below)
 	wire [2:0] _cpuIPL_dc;    // raw IPL from dataController (VIA1 / PseudoVIA / SCC)
-	wire [2:0] cpuFC;
+	wire [2:0] cpuFC /* verilator public_flat_rd */;
 	wire [7:0] cpuAddrHi;
 	wire [31:0] cpuAddr;
 	assign cpuAddr[0] = 1'b0;
@@ -489,6 +492,50 @@ module emu
 `endif
 
 `ifdef MACLCII
+`ifndef MACLCII_TG68K
+	// RAM and ROM only: never I/O, VRAM, slot space or the ROM's boot
+	// overlay at $0. The CPU sees this as CIIN.
+	wire cpu_cacheable = (selectRAM || selectROM) && !memoryOverlayOn &&
+	                     !pds_card_sel && !slot_space && cpuFC != 3'b111;
+	wire cpu_phi2_due;
+	wire clk16_hold = cpu_en_n != cpu_phi2_due;
+
+	// Bender's 68030 (rtl/cpu/mc68030) on clk_cpu, half of clk_sys.
+	mc68030_lcii cpu030 (
+		.clk        ( clk_sys ),
+		.clk_cpu    ( clk_cpu ),
+		.reset      ( !_cpuReset ),
+		.phi1       ( cpu_en_p ),
+		.phi2       ( cpu_en_n ),
+		.phi2_due   ( cpu_phi2_due ),
+		.addr       ( tg68_a ),
+		.fc         ( { tg68_fc2, tg68_fc1, tg68_fc0 } ),
+		.as_n       ( tg68_as_n ),
+		.uds_n      ( tg68_uds_n ),
+		.lds_n      ( tg68_lds_n ),
+		.rw_n       ( tg68_rw ),
+		.longword   ( tg68_longword ),
+		.dout       ( tg68_dout ),
+		.din        ( pds_card_sel ? pds_dout : slot_space ? 16'hFFFF : dataControllerDataOut ),
+		.dtack_n    ( _cpuDTACK ),
+		.berr       ( cpu_berr ),
+		.cacheable  ( cpu_cacheable ),
+		.ipl        ( _cpuIPL ),
+		.reset_n    ( tg68_reset_n ),
+		.E_PosClkEn ( tg68_E_falling ),
+		.E_NegClkEn ( tg68_E_rising ),
+		.vma_n      ( tg68_vma_n ),
+		.vpa_n      ( _cpuVPA ),
+		.busstate   ( tg68_busstate )
+	);
+`define MACLCII_CPU030
+`else
+	wire clk16_hold = 1'b0;
+`endif
+`endif
+
+`ifndef MACLCII_CPU030
+`ifdef MACLCII
 	tg68k_030 tg68k (
 `else
 	tg68k tg68k (
@@ -537,6 +584,7 @@ module emu
 `endif
 		.busstate   ( tg68_busstate )
 	);
+`endif
 
 	// ── Fetch cache (ported 2026-08-18 from branch i-cache @b393eaf) ─────────
 	// Answers instruction fetches from on-chip BRAM. It is fed the EARLY
@@ -649,6 +697,9 @@ module emu
 	(
 		.flp_present(dsk_int_ins),
 		.clk(clk_sys),
+`ifdef MACLCII
+		.clk16_hold(clk16_hold),
+`endif
 		.clk8(clk8),
 		.clk8_en_p(clk8_en_p),
 		.clk8_en_n(clk8_en_n),

@@ -195,11 +195,19 @@ module emu
 	wire clk_sys, clk_mem;
 	wire pll_locked;
 
+`ifdef MACLCII
+	wire clk_cpu;   // 16.25 MHz, rising with clk_sys
+	pll_lcii pll
+`else
 	pll pll
+`endif
 	(
 		.refclk(CLK_50M),
 		.outclk_0(clk_mem),
 		.outclk_1(clk_sys),
+`ifdef MACLCII
+		.outclk_2(clk_cpu),
+`endif
 		.locked(pll_locked)
 	);
 
@@ -1757,6 +1765,50 @@ module emu
 `endif
 
 `ifdef MACLCII
+`ifndef MACLCII_TG68K
+	// RAM and ROM only: never I/O, VRAM, slot space, the IIe card or the
+	// ROM's boot overlay at $0. The CPU sees this as CIIN.
+	wire cpu_cacheable = (selectRAM || selectROM) && !memoryOverlayOn &&
+	                     !pds_card_sel && !iie_card_claim && !slot_space && cpuFC != 3'b111;
+	wire cpu_phi2_due;
+	wire clk16_hold = cpu_en_n != cpu_phi2_due;
+
+	// Bender's 68030 (rtl/cpu/mc68030) on clk_cpu, half of clk_sys.
+	mc68030_lcii cpu030 (
+		.clk        ( clk_sys ),
+		.clk_cpu    ( clk_cpu ),
+		.reset      ( !_cpuReset ),
+		.phi1       ( cpu_en_p ),
+		.phi2       ( cpu_en_n ),
+		.phi2_due   ( cpu_phi2_due ),
+		.addr       ( tg68_a ),
+		.fc         ( { tg68_fc2, tg68_fc1, tg68_fc0 } ),
+		.as_n       ( tg68_as_n ),
+		.uds_n      ( tg68_uds_n ),
+		.lds_n      ( tg68_lds_n ),
+		.rw_n       ( tg68_rw ),
+		.longword   ( tg68_longword ),
+		.dout       ( tg68_dout ),
+		.din        ( cpu_din_muxed ),
+		.dtack_n    ( _cpuDTACK ),
+		.berr       ( cpu_berr ),
+		.cacheable  ( cpu_cacheable ),
+		.ipl        ( _cpuIPL ),
+		.reset_n    ( tg68_reset_n ),
+		.E_PosClkEn ( tg68_E_falling ),
+		.E_NegClkEn ( tg68_E_rising ),
+		.vma_n      ( tg68_vma_n ),
+		.vpa_n      ( _cpuVPA ),
+		.busstate   (  )
+	);
+`define MACLCII_CPU030
+`else
+	wire clk16_hold = 1'b0;
+`endif
+`endif
+
+`ifndef MACLCII_CPU030
+`ifdef MACLCII
 	tg68k_030 tg68k (
 `else
 	tg68k tg68k (
@@ -1802,6 +1854,7 @@ module emu
 `endif
 				.addr       ( tg68_a )
 			);
+`endif
 	
 	// On-chip framebuffer (BRAM): packed CPU VRAM write mirror (port A) +
 	// video scanline read (port B).
@@ -1819,6 +1872,9 @@ module emu
 	(
 		.flp_present(dsk_int_ins),
 		.clk(clk_sys),
+`ifdef MACLCII
+		.clk16_hold(clk16_hold),
+`endif
 		.clk8(clk8),
 		.clk8_en_p(clk8_en_p),
 		.clk8_en_n(clk8_en_n),
@@ -2771,10 +2827,7 @@ module emu
 
 
 		// floppy disk interface
-		// Drive 1 (the external port) has no image source since the second
-		// floppy was removed: swim.v still instantiates floppyExt, and it
-		// reports an empty drive exactly as it did with nothing mounted —
-		// the state the Sony driver's benign -65 polling already covers.
+		// Bit 1 is the second drive, not fitted (swim.v EXT_DRIVE).
 		.insertDisk({1'b0, dsk_int_ins}),
 		.writeProtect({1'b1, flp_int_wp}),   // drive 2 has no media: always locked
 		.wrSdAddr(wc_addr), .wrSdData(wc_data),

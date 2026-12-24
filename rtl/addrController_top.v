@@ -1,6 +1,9 @@
 module addrController_top(
 	// clocks:
 	input clk,
+`ifdef MACLCII
+	input clk16_hold,             // hold busPhase one clk, to pair it with clk_cpu
+`endif
 	output clk8,
 	output clk8_en_p,
 	output clk8_en_n,
@@ -104,9 +107,17 @@ module addrController_top(
 	reg [1:0] extra_slot_count;
 
 	always @(posedge clk) begin
+`ifdef MACLCII
+		if (!clk16_hold) begin
+			busPhase <= busPhase + 1'd1;
+			if (busPhase == 2'b11)
+				busCycle <= busCycle + 2'd1;
+		end
+`else
 		busPhase <= busPhase + 1'd1;
 		if (busPhase == 2'b11)
 			busCycle <= busCycle + 2'd1;
+`endif
 	end
 	assign memoryLatch = busPhase == 2'd3;
 	assign clk8 = !busPhase[1];

@@ -59,12 +59,20 @@ V_OPT =  --x-assign fast --x-initial fast --noassert
 #CC_OPT = -O
 CC_OPT =
 
-# make MACLCII=1 builds the LC II. Convert its 68030 first, from WSL:
+# make MACLCII=1 builds the LC II. Add TG68K=1 for its first 68030, which has
+# to be converted first, from WSL:
 #   rtl/tg68k_030/convert_to_verilog.sh verilator/obj_cpu030
-ifdef MACLCII
 CPU030 ?= obj_cpu030
+TG68K030_SRC = $(CPU030)/TG68K030_Kernel.v $(CPU030)/TG68K_Cache_030.v $(RTL)/tg68k_030/tg68k_030.v
+MC68030_SRC = $(addprefix $(RTL)/cpu/mc68030/mc68030_,pkg.sv ucode_rom.sv pipe_au.sv regfile.sv eu.sv pmmu.sv cache_biu.sv top.sv) $(RTL)/cpu/mc68030_lcii.sv
+ifdef MACLCII
 V_DEFINE += +define+MACLCII=1 -CFLAGS -DMACLCII
-CPU_SRC = $(CPU030)/TG68K030_Kernel.v $(CPU030)/TG68K_Cache_030.v $(RTL)/tg68k_030/tg68k_030.v
+ifdef TG68K
+V_DEFINE += +define+MACLCII_TG68K=1
+CPU_SRC = $(TG68K030_SRC)
+else
+CPU_SRC = $(MC68030_SRC)
+endif
 else
 CPU_SRC = \
 	$(RTL)/tg68k/TG68K_ALU.v \
@@ -138,11 +146,12 @@ clean:
 
 # The LC II's 68030 through the ROM's MMU turn-on. MMU_ROM is a boot ROM image
 # that enters the ROM's routine at $A416A8 with its page tables in place.
+# TG68K=1 runs the first 68030 instead.
 .PHONY: tb_cpu030_mmu
 tb_cpu030_mmu:
 	mkdir -p obj_dir_tb_cpu030_mmu
 	xxd -p -c2 $(MMU_ROM) > obj_dir_tb_cpu030_mmu/rom.hex
-	$V --binary --timing -j 0 -O1 --output-split 20000 -Wno-fatal -Wno-lint -Wno-style -Wno-TIMESCALEMOD -Wno-MULTIDRIVEN -Wno-UNOPTFLAT --top-module tb_cpu030_mmu --Mdir ./obj_dir_tb_cpu030_mmu tb_cpu030_mmu.v $(RTL)/tg68k_030/tg68k_030.v obj_cpu030/TG68K030_Kernel.v obj_cpu030/TG68K_Cache_030.v
+	$V --binary --timing -j 0 -O1 --output-split 20000 -Wno-fatal -Wno-lint -Wno-style -Wno-TIMESCALEMOD -Wno-MULTIDRIVEN -Wno-UNOPTFLAT --top-module tb_cpu030_mmu --Mdir ./obj_dir_tb_cpu030_mmu $(if $(TG68K),+define+MACLCII_TG68K=1 $(TG68K030_SRC),$(MC68030_SRC)) tb_cpu030_mmu.v
 	./obj_dir_tb_cpu030_mmu/Vtb_cpu030_mmu +ROM=obj_dir_tb_cpu030_mmu/rom.hex +CLKS=4000 +STOP=00a0010e | grep -E "PASS|FAIL|END"
 
 # Independent 27 MHz raster/pattern verification; no FPGA build or hardware.
