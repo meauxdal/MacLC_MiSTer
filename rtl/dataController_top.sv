@@ -943,8 +943,13 @@ module dataController_top(
 		.dbg_cpu_running    (egret_dbg_running)
 	);
 
+`ifdef MACLCII
+	// The LC II ROM reads the turnaround byte, which must be 0.
+	wire cb2_i = 1'b0;
+`else
 	// CB2 is pulled up while the Egret is not driving it.
 	wire cb2_i = 1'b1;
+`endif
 	wire cb2_o, cb2_t;
 
 	// SWIM (IWM + ISM dual-mode floppy controller)

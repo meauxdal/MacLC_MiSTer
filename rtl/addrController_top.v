@@ -159,7 +159,8 @@ module addrController_top(
 	// All outputs are 23-bit SDRAM word addresses
 	//
 	// SDRAM Layout (word addresses):
-	//   $000000-$0FFFFF  Motherboard RAM (2MB)
+	//   $000000-$0FFFFF  Motherboard RAM (2MB; a 4MB board runs to $1FFFFF,
+	//                    over the SIMM window, so it cannot have a SIMM)
 	//   $100000-$4FFFFF  SIMM RAM (up to 8MB)
 	//   $500000-$53FFFF  ROM (512KB)
 	//   $580000-$5BFFFF  VRAM (512KB)
@@ -190,16 +191,17 @@ module addrController_top(
 	// CPU byte addr -> word addr
 	wire [21:0] cpu_word = cpuAddr[22:1];
 
-	// Motherboard mirror offset: (cpu_word - simm_words) mod 2MB
+	// Motherboard mirror offset: (cpu_word - simm_words) mod board size
 	// (dead when the SIMM fills the whole lower bank, e.g. 8MB, but kept width-clean)
 	wire [22:0] mb_mirror_offset_raw = {1'b0, cpu_word} - simm_word_size;
-	wire [19:0] mb_mirror_offset = mb_mirror_offset_raw[19:0];  // Wrap to 2MB (1M words)
+	wire [20:0] mb_mirror_offset = {mb_mirror_offset_raw[20] & ~ram_config_phys[5],
+	                                mb_mirror_offset_raw[19:0]};
 
 	// V8 RAM translation to SDRAM word address
 	wire [22:0] ram_sdram_word =
 		motherboard_high ? {3'b000, cpuAddr[20:1]} :                          // → Motherboard at SDRAM $000000
 		in_simm          ? (23'h100000 + {1'b0, cpu_word}) :                  // → SIMM at SDRAM $100000+
-		                   {3'b000, mb_mirror_offset};                        // → Motherboard mirror at SDRAM $000000+
+		                   {2'b00, mb_mirror_offset};                        // → Motherboard mirror at SDRAM $000000+
 
 	// ROM translation: SDRAM word $500000 + offset within 512KB
 	wire [22:0] rom_sdram_word = {5'b10100, cpuAddr[18:1]};  // $500000 + offset

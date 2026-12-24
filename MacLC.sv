@@ -80,7 +80,11 @@ module emu
 	
 	`include "build_id.v"
 	localparam CONF_STR = {
+`ifdef MACLCII
+		"MacLCII;UART57600:115200,MIDI;",
+`else
 		"MACLC;UART57600:115200,MIDI;",
+`endif
 		"S6,DSKIM*DC*MO*PO ,3.5 Floppy;",
 		"O3,Floppy Write Protect,Off,On;",
 		"-;",
@@ -95,7 +99,11 @@ module emu
 		"S8,WOZDSKDO PO NIB2MG,IIe 5.25 Drive 1;",
 		"H4S9,WOZDSKDO PO NIB2MG,IIe 5.25 Drive 2;",
 		"-;",
+`ifdef MACLCII
+		"O4,Memory,4 MB,10 MB;",
+`else
 		"O4,Memory,2 MB,10 MB;",
+`endif
 		"-;",
 
 		// Submenu headers go in page order
@@ -1098,7 +1106,12 @@ module emu
 	//   10MB = $E4  (2MB board + 4MB + 4MB SIMMs => 8MB bank A)
 	// NOTE: currently only the 2MB config is validated against MAME (-ramsize 2M).
 	// The 10MB path is not yet verified — see docs and addrController_top.v.
+`ifdef MACLCII
+	// LC II: 4 MB on the board. The V8 uses 2 MB of it beside 8 MB of SIMMs.
+	wire [7:0] configRAMSize = cfg[4] ? 8'hE4 : 8'h04;
+`else
 	wire [7:0] configRAMSize = cfg[4] ? 8'hE4 : 8'h24; // 1=10MB (2MB board + 4MB+4MB SIMM), 0=2MB (board only)
+`endif
 	wire [7:0] pvia_ram_config_out;   // Active RAM config from pseudovia
 	// PseudoVIA $01 bit 0: IIe Startup sets it on display entry and clears it on exit (Startup CODE-1 $4216). Selects the V8 560x384 IIe mode.
 	assign v8_iie_video = pvia_ram_config_out[0];
@@ -1663,6 +1676,11 @@ module emu
 	wire        icache_hit;
 	wire [15:0] icache_data;
 	wire        icache_hit_now;   // per-access request-suppression verdict
+`ifdef MACLCII
+	assign icache_hit     = 1'b0;
+	assign icache_data    = 16'hFFFF;
+	assign icache_hit_now = 1'b0;
+`else
 	fetch_cache #(.LOG2_WORDS(9)) icache (
 		.clk        ( clk_sys ),
 		.reset      ( ~_cpuReset ),
@@ -1686,6 +1704,7 @@ module emu
 		.hit_data   ( icache_data ),
 		.hit_now    ( icache_hit_now )
 	);
+`endif
 
 	// ─────────────────────────────────────────────────────────────────────────
 	// SCSI / peripheral read-path fit-stabilization (Layer 1 — the structural fix).
@@ -1737,12 +1756,23 @@ module emu
 	end
 `endif
 
+`ifdef MACLCII
+	tg68k_030 tg68k (
+`else
 	tg68k tg68k (
+`endif
 		.clk        ( clk_sys      ),
 		.reset      ( !_cpuReset ),
 		.phi1       ( cpu_en_p  ),
 		.phi2       ( cpu_en_n  ),
+`ifdef MACLCII
+		.cpu        ( 2'b10 ),   // 68030
+		.cpu_turbo  ( 1'b0 ),
+		.ram_size_bytes  ( 27'd0 ),   // cache only; the cache is off
+		.fill_data_valid ( 1'b0 ),
+`else
 		.cpu        ( {status_cpu[1], |status_cpu} ),
+`endif
 
 		.dtack_n    ( _cpuDTACK  ),
 		.rw_n       ( tg68_rw    ),
@@ -1767,8 +1797,10 @@ module emu
 				.din        ( cpu_din_muxed ),
 				.dout       ( tg68_dout ),
 				.longword   ( tg68_longword ),
-				.addr       ( tg68_a ),
-				.addr_early ( tg68_a_early )
+`ifndef MACLCII
+				.addr_early ( tg68_a_early ),
+`endif
+				.addr       ( tg68_a )
 			);
 	
 	// On-chip framebuffer (BRAM): packed CPU VRAM write mirror (port A) +

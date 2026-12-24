@@ -347,7 +347,8 @@ module pds_enet (
 	wire [22:0] x_mirror_raw  = {1'b0, x_word} - x_simm_word_size;
 	wire [22:0] x_ram_word    = x_mb_high ? {3'b000, x_gaddr[20:1]} :
 	                            x_in_simm ? (23'h100000 + {1'b0, x_word}) :
-	                                        {3'b000, x_mirror_raw[19:0]};
+	                                        {2'b00, x_mirror_raw[20] & ~ram_config_phys[5],
+	                                         x_mirror_raw[19:0]};
 	// guard: only RAM space ($000000-$9FFFFF) is DMA-able; ROM/IO never
 	wire        x_in_ram      = (x_gaddr < 24'hA00000);
 

@@ -59,16 +59,27 @@ V_OPT =  --x-assign fast --x-initial fast --noassert
 #CC_OPT = -O
 CC_OPT =
 
+# make MACLCII=1 builds the LC II. Convert its 68030 first, from WSL:
+#   rtl/tg68k_030/convert_to_verilog.sh verilator/obj_cpu030
+ifdef MACLCII
+CPU030 ?= obj_cpu030
+V_DEFINE += +define+MACLCII=1 -CFLAGS -DMACLCII
+CPU_SRC = $(CPU030)/TG68K030_Kernel.v $(CPU030)/TG68K_Cache_030.v $(RTL)/tg68k_030/tg68k_030.v
+else
+CPU_SRC = \
+	$(RTL)/tg68k/TG68K_ALU.v \
+	$(RTL)/tg68k/TG68K_Pack.sv \
+	$(RTL)/tg68k/TG68KdotC_Kernel.v \
+	$(RTL)/tg68k/tg68k.v
+endif
+
 # MacLC RTL source files
 V_SRC = \
 	sim.v \
 	sim_ram.v \
 	sim_ddr3.v \
 	$(RTL)/pds/pds_enet.sv \
-	$(RTL)/tg68k/TG68K_ALU.v \
-	$(RTL)/tg68k/TG68K_Pack.sv \
-	$(RTL)/tg68k/TG68KdotC_Kernel.v \
-	$(RTL)/tg68k/tg68k.v \
+	$(CPU_SRC) \
 	$(RTL)/addrController_top.v \
 	$(RTL)/addrDecoder.v \
 	$(RTL)/dataController_top.sv \
@@ -85,6 +96,10 @@ V_SRC = \
 	$(RTL)/floppy.v \
 	$(RTL)/floppy_moof.v \
 	$(RTL)/floppy_track_encoder.v \
+	$(RTL)/floppy_track_decoder.v \
+	$(RTL)/floppy_sd.v \
+	$(RTL)/mfm_write_decoder.v \
+	$(RTL)/dc42_header.v \
 	$(RTL)/mfm_track_encoder.v \
 	$(RTL)/scsi.v \
 	$(RTL)/cd_audio.sv \
@@ -120,6 +135,15 @@ fast:
 
 clean:
 	rm -f obj_dir/*
+
+# The LC II's 68030 through the ROM's MMU turn-on. MMU_ROM is a boot ROM image
+# that enters the ROM's routine at $A416A8 with its page tables in place.
+.PHONY: tb_cpu030_mmu
+tb_cpu030_mmu:
+	mkdir -p obj_dir_tb_cpu030_mmu
+	xxd -p -c2 $(MMU_ROM) > obj_dir_tb_cpu030_mmu/rom.hex
+	$V --binary --timing -j 0 -O1 --output-split 20000 -Wno-fatal -Wno-lint -Wno-style -Wno-TIMESCALEMOD -Wno-MULTIDRIVEN -Wno-UNOPTFLAT --top-module tb_cpu030_mmu --Mdir ./obj_dir_tb_cpu030_mmu tb_cpu030_mmu.v $(RTL)/tg68k_030/tg68k_030.v obj_cpu030/TG68K030_Kernel.v obj_cpu030/TG68K_Cache_030.v
+	./obj_dir_tb_cpu030_mmu/Vtb_cpu030_mmu +ROM=obj_dir_tb_cpu030_mmu/rom.hex +CLKS=4000 +STOP=00a0010e | grep -E "PASS|FAIL|END"
 
 # Independent 27 MHz raster/pattern verification; no FPGA build or hardware.
 TV525_RTL = $(RTL)/TV525/rtl/tv525_video.sv $(RTL)/TV525/rtl/tv525_timing.sv

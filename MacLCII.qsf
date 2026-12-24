@@ -1,0 +1,9 @@
+# Mac LC II: the LC with a 68030 and 4 MB on the board.
+source MacLC.qsf
+set_global_assignment -name VERILOG_MACRO "MACLCII=1"
+set_global_assignment -name QIP_FILE rtl/tg68k_030/TG68K_030.qip
+set_global_assignment -name SDC_FILE MacLCII.sdc
+
+# The 68030 leaves no room for these beside the IIe card.
+set_global_assignment -name VERILOG_MACRO "MACLC_NO_CDROM=1"
+set_global_assignment -name VERILOG_MACRO "MACLC_NO_ETHERNET=1"

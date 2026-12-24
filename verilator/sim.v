@@ -191,7 +191,11 @@ module emu
 	assign AUDIO_R = asc_sample_r;
 
 	// Mac LC memory configuration
+`ifdef MACLCII
+	wire [7:0] configRAMSize = 8'h04; // 4MB board, no SIMM
+`else
 	wire [7:0] configRAMSize = 8'h24; // 2MB: no SIMM, 2MB board only
+`endif
 	wire [7:0] pvia_ram_config_out;   // Active RAM config from pseudovia
 	wire       pvia_ram_configured;   // ROM has programmed V8 config ($0 mirror enable)
 
@@ -484,12 +488,23 @@ module emu
 	end
 `endif
 
+`ifdef MACLCII
+	tg68k_030 tg68k (
+`else
 	tg68k tg68k (
+`endif
 		.clk        ( clk_sys      ),
 		.reset      ( !_cpuReset ),
 		.phi1       ( cpu_en_p  ),
 		.phi2       ( cpu_en_n  ),
+`ifdef MACLCII
+		.cpu        ( 2'b10 ),   // 68030
+		.cpu_turbo  ( 1'b0 ),
+		.ram_size_bytes  ( 27'd0 ),
+		.fill_data_valid ( 1'b0 ),
+`else
 		.cpu        ( {status_cpu[1], |status_cpu} ),
+`endif
 
 		.dtack_n    ( _cpuDTACK  ),
 		.rw_n       ( tg68_rw    ),
@@ -517,7 +532,9 @@ module emu
 		.dout       ( tg68_dout ),
 		.longword   ( tg68_longword ),
 		.addr       ( tg68_a ),
+`ifndef MACLCII
 		.addr_early ( tg68_a_early ),
+`endif
 		.busstate   ( tg68_busstate )
 	);
 
@@ -539,6 +556,11 @@ module emu
 	wire        icache_hit;
 	wire [15:0] icache_data;
 	wire        icache_hit_now;   // per-access request-suppression verdict
+`ifdef MACLCII
+	assign icache_hit     = 1'b0;
+	assign icache_data    = 16'hFFFF;
+	assign icache_hit_now = 1'b0;
+`else
 	fetch_cache #(.LOG2_WORDS(9)) icache (
 		.clk        ( clk_sys ),
 		.reset      ( ~_cpuReset ),
@@ -555,6 +577,7 @@ module emu
 		.hit_data   ( icache_data ),
 		.hit_now    ( icache_hit_now )
 	);
+`endif
 
 	// CPU debug - capture PC and opcode during instruction fetch
 	// busstate: 00 = fetch code, 10 = read data, 11 = write data, 01 = idle
