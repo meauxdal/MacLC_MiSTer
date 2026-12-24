@@ -56,9 +56,15 @@ module adb_device(
 	wire       kbdFifoEmpty = (kbdFifoRd == kbdFifoWr);
 
 	// ---- mouse state ----
-	reg  [6:0] mouseX, mouseY;
-	reg        mouseButton;
-	reg        mouse_evt;       // movement/button event pending
+	// Host packets outpace ADB polls, so motion and button changes queue here.
+	// Y is in ADB sense (down positive).
+	reg signed [11:0] mouseX, mouseY;
+	reg        mouseButton;     // latest host button
+	reg        btn_sent;        // button last reported to the Mac
+	reg  [2:0] btn_queue;       // unreported button changes
+	reg        mouse_take;      // a reply holding resp0/resp1 leaves the queue
+	wire       mouse_evt = mouseX != 0 || mouseY != 0 || btn_queue != 0;
+	wire       btn_next  = btn_sent ^ (btn_queue != 0);
 	reg        mouse_init;      // report the idle state once after reset/enumeration
 
 	// ---- PS2 keyboard synchronizer + scan-code decode ----
@@ -101,6 +107,15 @@ module adb_device(
 	reg        mBtn_s1, mBtn_s2;
 	wire       mouse_edge = (mstb_s3 != mstb_d);
 
+	// one ADB report carries -64..63 per axis
+	function [6:0] clamp7(input signed [11:0] v);
+		clamp7 = (v > 12'sd63) ? 7'h3F : (v < -12'sd64) ? 7'h40 : v[6:0];
+	endfunction
+	// saturate so a Mac that stops polling cannot wrap the queue
+	function signed [11:0] sat12(input signed [13:0] v);
+		sat12 = (v > 14'sd2047) ? 12'sd2047 : (v < -14'sd2047) ? -12'sd2047 : v[11:0];
+	endfunction
+
 	// ---- line edge detection ----
 	reg        hl_d;
 	wire       fall = hl_d & ~host_line;
@@ -142,6 +157,29 @@ module adb_device(
 	wire srq_want = (mouse_evt    && cmd_addr != mouse_addr) ||
 	                (!kbdFifoEmpty && cmd_addr != kbd_addr);
 
+	// ---- mouse queue ----
+	wire signed [13:0] add_x  = mouse_edge ? $signed(mX_s2) : 14'sd0;
+	wire signed [13:0] add_y  = mouse_edge ? -$signed(mY_s2) : 14'sd0;
+	wire signed [13:0] take_x = mouse_take ? $signed(resp1[6:0]) : 14'sd0;
+	wire signed [13:0] take_y = mouse_take ? $signed(resp0[6:0]) : 14'sd0;
+	wire btn_change = mouse_edge && mBtn_s2 != mouseButton;
+	wire btn_done   = mouse_take && btn_queue != 0;
+	always @(posedge clk) begin
+		if (reset) begin
+			mouseX <= 0; mouseY <= 0; mouseButton <= 0; btn_sent <= 0; btn_queue <= 0;
+		end else begin
+			mouseX <= sat12(mouseX + add_x - take_x);
+			mouseY <= sat12(mouseY + add_y - take_y);
+			if (mouse_edge) mouseButton <= mBtn_s2;
+			if (mouse_take) btn_sent <= ~resp0[7];
+			// a full queue drops a press/release pair, keeping the final state
+			if (btn_change && !btn_done)
+				btn_queue <= (btn_queue == 3'd7) ? 3'd6 : btn_queue + 3'd1;
+			else if (btn_done && !btn_change)
+				btn_queue <= btn_queue - 3'd1;
+		end
+	end
+
 	always @(posedge clk) begin
 		if (reset) begin
 			hl_d <= 1'b1; dur <= 0; st <= S_IDLE; dev_line <= 1'b1;
@@ -155,7 +193,7 @@ module adb_device(
 			dbg_listen_seen <= 0; dbg_listen_done <= 0;
 `endif
 			kbdFifoRd <= 0; kbdFifoWr <= 0;
-			mouseX <= 0; mouseY <= 0; mouseButton <= 0; mouse_evt <= 0; mouse_init <= 1'b1;
+			mouse_take <= 0; mouse_init <= 1'b1;
 			kstb_s1 <= ps2_key[10]; kstb_s2 <= ps2_key[10]; kstb_s3 <= ps2_key[10]; kstb_d <= ps2_key[10];
 			keyRaw_s1 <= 0; keyRaw_s2 <= 0; keyData <= 8'h7F; key_pending <= 0; capslock <= 0;
 			capslock_held <= 0;
@@ -163,6 +201,7 @@ module adb_device(
 			mstb_s1 <= ps2_mouse[24]; mstb_s2 <= ps2_mouse[24]; mstb_s3 <= ps2_mouse[24]; mstb_d <= ps2_mouse[24];
 			mX_s1 <= 0; mX_s2 <= 0; mY_s1 <= 0; mY_s2 <= 0; mBtn_s1 <= 0; mBtn_s2 <= 0;
 		end else begin
+			mouse_take <= 1'b0;
 			// ---- synchronizers (free running) ----
 			hl_d <= host_line;
 			kstb_s1 <= ps2_key[10];   kstb_s2 <= kstb_s1;   kstb_s3 <= kstb_s2;
@@ -732,21 +771,7 @@ module adb_device(
 				chord_esc   <= !(osd_s2[0] & ~osd_d[0]) && !(osd_s2[1] & ~osd_d[1]);
 			end
 
-			// ---- PS2 mouse: update on the synchronized strobe edge ----
-			if (mouse_edge) begin
-				mstb_d <= mstb_s3;
-				if (mX_s2 != 9'd0 || mY_s2 != 9'd0 || mBtn_s2 != mouseButton) begin
-					// clamp signed-9 delta to signed-7 (matches lbmactwo)
-					if (~mX_s2[8] & |mX_s2[7:6])       mouseX <= 7'h3F;
-					else if (mX_s2[8] & ~mX_s2[6])     mouseX <= 7'h40;
-					else                                mouseX <= mX_s2[6:0];
-					if (~mY_s2[8] & |mY_s2[7:6])       mouseY <= 7'h40;
-					else if (mY_s2[8] & ~mY_s2[6])     mouseY <= 7'h3F;
-					else                                mouseY <= -mY_s2[6:0];
-					mouseButton <= mBtn_s2;
-					mouse_evt   <= 1'b1;
-				end
-			end
+			mstb_d <= mstb_s3;
 
 			// ---- ADB line state machine ----
 			case (st)
@@ -819,10 +844,10 @@ module adb_device(
 								2'd3: begin resp0 <= {1'b0,1'b1,1'b1,1'b0,mouse_addr}; resp1 <= 8'h01; resp_len <= 2'd2; end
 								2'd0: begin
 									if (mouse_evt) begin
-										resp0 <= {~mouseButton, mouseY};
-										resp1 <= {1'b1, mouseX};
+										resp0 <= {~btn_next, clamp7(mouseY)};
+										resp1 <= {1'b1, clamp7(mouseX)};
 										resp_len <= 2'd2;
-										mouse_evt <= 1'b0; mouseX <= 0; mouseY <= 0;
+										mouse_take <= 1'b1;
 									end else if (mouse_init) begin
 										resp0 <= 8'h80; resp1 <= 8'h80; resp_len <= 2'd2;
 										mouse_init <= 1'b0;
