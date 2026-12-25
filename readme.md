@@ -85,12 +85,7 @@ Images use a raw SCSI format (same as the SCSI2SD project, documented
 `.img`, or `.hda` extension. The SCSI disk is writable; data written from within the OS is
 persisted to the image file.
 
-Cold boots of System 6.0.8, 7.1, and 7.5.5 to the Finder desktop have been verified, and
-SCSI writes were validated. A blank 20 MB image with a partition table and SCSI driver is 
-included as `releases/empty_hdd.zip`; a matching image is also available from the
-[MacPlus core releases](https://github.com/MiSTer-devel/MacPlus_MiSTer/tree/master/releases).
-A tool to create hard-disk images (with driver and partition table) is available
-[here](https://diskjockey.onegeekarmy.eu/).
+Cold boots of System 6.0.8, 7.1, and 7.5.5 to the Finder desktop have been verified, and SCSI writes were validated. A tool to create hard-disk images (with driver and partition table) is available [here](https://diskjockey.onegeekarmy.eu/).
 
 Both drives can be mounted at once, with the CD-ROM alongside them — all three targets
 active on the bus is the normal, tested configuration.
