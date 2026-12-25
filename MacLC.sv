@@ -78,6 +78,21 @@ module emu
 		.SCALE(status[13:12])
 	);
 	
+	// The LC took a second 3.5" drive; the LC II had one connector. The 480i
+	// build leaves it out for space.
+`ifndef MACLCII
+`ifndef MAC_TV525
+`ifndef MACLC_NO_EXT_FLOPPY
+	`define MACLC_FLOPPY2
+`endif
+`endif
+`endif
+`ifdef MACLC_FLOPPY2
+	localparam FLOPPIES = 2;
+`else
+	localparam FLOPPIES = 1;
+`endif
+
 	`include "build_id.v"
 	localparam CONF_STR = {
 `ifdef MACLCII
@@ -85,7 +100,13 @@ module emu
 `else
 		"MACLC;UART57600:115200,MIDI;",
 `endif
+`ifdef MACLC_FLOPPY2
+		// Slot 10 (needs updated Main: an older one reads A as slot 0)
+		"S6,DSKIM*DC*MO*PO ,3.5 Floppy 1;",
+		"SA,DSKIM*DC*MO*PO ,3.5 Floppy 2;",
+`else
 		"S6,DSKIM*DC*MO*PO ,3.5 Floppy;",
+`endif
 		"O3,Floppy Write Protect,Off,On;",
 		"-;",
 		"SC0,IMGVHDHDA,HDD (SCSI ID 0);",
@@ -291,19 +312,20 @@ module emu
 	// indices deliberately — every device above keeps the slot it already
 	// had, so a user's saved mounts (config/MacLC.sN) still resolve after the
 	// upgrade. Do not renumber these to "tidy up".
-	localparam VD_FLOPPY_INT = 6;      // floppy image -> hps_io slot 6
+	localparam VD_FLOPPY_INT = 6;      // first 3.5 floppy
 	localparam VD_SPARE   = 7;         // unused: shares bit 7 with read-only
 	localparam VD_IIE_DRIVE1 = 8;      // IIe card external 5.25 WOZ, drive 1
 	localparam VD_IIE_DRIVE2 = 9;      // IIe card external 5.25 WOZ, drive 2
-	localparam VDNUM      = 10;        // total hps_io block devices
+	localparam VD_FLOPPY_EXT = 10;     // second 3.5 floppy
+	localparam VDNUM      = 11;        // total hps_io block devices
 
 	// THE MOUNT WORD. Main's generic mount notice is ONE BYTE, (1 << index)
 	// | 0x80 if read-only, so slot 8 and up truncate to 0 and hps_io takes a
-	// 0 as img_mounted[0], a false mount of SCSI ID 0. For cores that can
-	// hold the IIe card (LC and Color Classic families) Main sends the same value as a 16-bit word (support/mac/mac.cpp,
-	// mac_mount_notice), which unmodified hps_io decodes into slots 8 and 9.
-	// An older Main still sends the byte: slots 8/9 then never mount, and
-	// mounting one remounts SCSI ID 0.
+	// 0 as img_mounted[0], a false mount of SCSI ID 0. An updated Main sends
+	// slots 8 and up as a 16-bit word, which unmodified hps_io decodes. An
+	// older Main still sends the byte: slots 8 to 10 then never mount, and
+	// mounting one remounts SCSI ID 0. Slot 10 also needs a Main that reads A
+	// in the menu as 10.
 	// Bit 7 is both slot 7 and the read-only flag, so a read-only mount of
 	// any slot also raises img_mounted[7], and slot 7 itself can never be
 	// mounted writable. Slot 7 therefore stays empty (VD_SPARE, tied off).
@@ -1330,7 +1352,7 @@ module emu
 	wire dioBusControl;
 	wire cpuBusControl;
 	wire flp_guard;
-	wire [22:0] memoryAddr;  // 23-bit SDRAM word address from address controller
+	wire [23:0] memoryAddr;  // SDRAM word address from address controller
 	wire [15:0] memoryDataOut;
 	wire memoryLatch;
 	// peripherals
@@ -1865,12 +1887,11 @@ module emu
 	wire [15:0] v8_vram_rdata;
 	wire [17:0] v8_fetch_base;   // packed base of the line being prefetched
 
-	// Forward declarations: assigned with the rest of the disk-mount state
-	// further down; needed here for addrController's flp_present gate.
-	wire dsk_int_ins;
+	// Driven by the floppy slots further down. Bit 0 is drive 1.
+	wire [1:0] dsk_ins;
 	addrController_top ac0
 	(
-		.flp_present(dsk_int_ins),
+		.flp_present(dsk_ins),
 		.clk(clk_sys),
 `ifdef MACLCII
 		.clk16_hold(clk16_hold),
@@ -2325,7 +2346,7 @@ module emu
 			// [31:16] Mode+Setup as before; the 7 bits that were 0 now carry
 			hud_w9 <= {dbg_ism_state[31:16], 7'b0, dbg_flp_rej_step};
 			hud_w10 <= hud_e142_pos;
-			hud_w11 <= {dbg_flp_status, 6'b0, dsk_int_ins, 1'b0,
+			hud_w11 <= {dbg_flp_status, 6'b0, dsk_ins[0], 1'b0,
 			             dbg_flp_disk_data, dbg_flp_raw};
 			hud_w12 <= {5'b0, _cpuIPL_dc, hud_lastaddr};
 			hud_w13 <= {8'h00, hud_prevaddr};
@@ -2732,22 +2753,15 @@ module emu
 	// Forward declaration: the floppy fetch byte is assigned further down,
 	// after the SDRAM instantiation that produces sdram_out.
 	wire [15:0] extra_rom_data_demux;
-	// Declared here and ASSIGNED further down, where flp_int_ro/flp_int_raw
-	// exist: used before any declaration, SystemVerilog would implicitly
-	// create a 1-bit net here and the later `wire ... =` would collide.
-	wire flp_int_wp;
-	wire [21:0] wc_addr;      // image BYTE offset from the committer
-	wire [15:0] wc_data;
-	wire        wc_req, wc_done;
-	wire        wc_ack;
-	// Persistence tap (Phase 4): the committer's mirror of the same word
-	// stream, shadowed by floppy_sd_writer below and pushed out to the .dsk.
-	wire [21:0] wc_commit_addr;
-	wire  [7:0] wc_buf_addr;
-	wire [15:0] wc_buf_data;
-	wire        wc_buf_wr;
+	// Floppy drives <-> their slots, further down. Bit 0 is drive 1.
+	wire  [1:0] dsk_800k, dsk_mfm, dsk_hd, dsk_tags, dsk_media_ds, dsk_wp;
+	wire [45:0] dsk_moof_bytes;
+	wire [21:0] wc_addr[2];          // committer: image BYTE offset
+	wire [15:0] wc_data[2];
+	wire  [1:0] wc_req, wc_ack, wc_done;
+	wire [21:0] wc_commit_addr[2];
 
-	dataController_top dataController (
+	dataController_top #(.EXT_DRIVE(FLOPPIES > 1)) dataController (
 		.clk32(clk_sys),
 		.clk8_en_p(clk8_en_p),
 		.clk8_en_n(clk8_en_n),
@@ -2827,22 +2841,21 @@ module emu
 
 
 		// floppy disk interface
-		// Bit 1 is the second drive, not fitted (swim.v EXT_DRIVE).
-		.insertDisk({1'b0, dsk_int_ins}),
-		.writeProtect({1'b1, flp_int_wp}),   // drive 2 has no media: always locked
-		.wrSdAddr(wc_addr), .wrSdData(wc_data),
-		.wrSdReq(wc_req),   .wrSdAck(wc_ack),
-		.wrCommitDone(wc_done),
-		.wrCommitAddr(wc_commit_addr),
-		.wrSdBufAddr(wc_buf_addr), .wrSdBufData(wc_buf_data), .wrSdBufWr(wc_buf_wr),
-		.diskSides({1'b0, dsk_int_ds}),
-		.diskTags({1'b0, flp_int_tags}),
-		.diskMoofBytes({23'd0, flp_int_moof ? flp_int_size[22:0] : 23'd0}),
-		// The external drive never has media; 1 is "unknown", the term that
-		// never lowers the ceiling.
-		.mediaSides({1'b1, flp_int_media_ds}),
-		.diskMFM({1'b0, dsk_int_mfm}),
-		.diskHD({1'b0, dsk_int_hd}),
+		.insertDisk(dsk_ins),
+		.writeProtect(dsk_wp),
+		.wrSdAddr(wc_addr[0]), .wrSdData(wc_data[0]),
+		.wrSdReq(wc_req[0]),   .wrSdAck(wc_ack[0]),
+		.wrCommitDone(wc_done[0]), .wrCommitAddr(wc_commit_addr[0]),
+		.wrSdBufAddr(), .wrSdBufData(), .wrSdBufWr(),
+		.wrSdAddrExt(wc_addr[1]), .wrSdDataExt(wc_data[1]),
+		.wrSdReqExt(wc_req[1]),   .wrSdAckExt(wc_ack[1]),
+		.wrCommitDoneExt(wc_done[1]), .wrCommitAddrExt(wc_commit_addr[1]),
+		.diskSides(dsk_800k),
+		.diskTags(dsk_tags),
+		.diskMoofBytes(dsk_moof_bytes),
+		.mediaSides(dsk_media_ds),
+		.diskMFM(dsk_mfm),
+		.diskHD(dsk_hd),
 		.diskEject(diskEject),
 		.dskReadAddrInt(dskReadAddrInt),
 		.dskReadAckInt(dskReadAckInt),
@@ -2955,137 +2968,68 @@ module emu
 	// with no index to mis-compare. KEEP THIS NOTE - if an F entry with
 	// multiple extensions is added back, compare dio_index[5:0].
 
-	// good floppy image sizes are 819200 bytes and 409600 bytes
-	reg dsk_int_ds;
-	reg dsk_int_ss;   // single sided image inserted
-	reg dsk_int_mfm;  // MFM-format image (ISM/SWIM path): 720K or 1.44MB
-	reg dsk_int_hd;   // 1.44MB HD (vs 720K DD)
+	// ---- 3.5" floppies: block devices, one slot per drive -----------------
+	// Packed per drive for the arbiters below, drive 1 in the low part.
+	wire  [1:0] flp_ldr_req, flp_ldr_ack;
+	wire [47:0] flp_ldr_addr;
+	wire [31:0] flp_ldr_data;
+	wire [47:0] flp_wc_addr;
+	wire  [1:0] flp_rd_req, flp_rd_ack;
+	wire [23:0] flp_rd_addr[2];
+	wire [15:0] flp_rd_dout;
 
-	// DiskCopy 4.2 (.dsk/.image) support: an 84-byte (42-word) header precedes
-	// the raw logical-order sector data (tags trail the data; they land past
-	// the disk region and are ignored). Detect = Pascal name length 1-63 at
-	// byte 0 AND private magic $0100 at bytes 82-83 (word 41 = 16'h0001 after
-	// the ioctl byte order). Once detected, subsequent words write 42 words
-	// lower, overwriting the header bytes — SDRAM ends up holding pure sector
-	// data exactly like a raw image. Raw images can't false-trigger: byte 0
-	// of a bootable HFS floppy is 'L' (76 > 63) or $00 for blank media.
-	// (DC42 detection moved into rtl/floppy_sd.v with the block-device
-	// conversion — it has to run on the mounted stream, not on an ioctl one.)
+	genvar fd;
+	generate
+		for (fd = 0; fd < 2; fd = fd + 1) begin : floppy_drive
+			localparam        SLOT = fd ? VD_FLOPPY_EXT : VD_FLOPPY_INT;
+			// Both clear of the IIe card's memory at $540000
+			localparam [23:0] BASE = fd ? 24'h800000 : 24'h600000;
 
-	// ── Disk CHANGE must be presented as a TRANSITION (2026-08-05/06) ──────
-	// The guest learns about media only by polling the drive's CSTIN sense
-	// line, so "a disk is present" is not enough — it must see no-disk and
-	// THEN disk to run its unmount/mount machinery. dsk_*_ins used to be a
-	// pure LEVEL from the size latched at end-of-download, so mounting image
-	// B over image A never moved CSTIN: the guest kept A's VCB and cached
-	// catalog over B's SDRAM contents — the ghost volume ("…cannot be found"
-	// with zero disk I/O). Hold the drive EMPTY from download start until
-	// DSK_EMPTY_CY (2.06 s at clk_sys) after it ends: the guest sees the disk
-	// leave, unmounts, then sees a fresh insert. The hold must outlast the
-	// Sony driver's media poll — MAME 0.264 runtime (tap_swapB 2026-08-06)
-	// shows the NoDiskInPl+DiskChg pair polled every ~0.8 s.
-	// ★ Landed together with floppy.v's disk_switched (SWITCHED sense reg) —
-	// this same hold WITHOUT that flag was the reverted ebbdac6 regression:
-	// the transition told the driver the disk left and came back while the
-	// disk-switched flag insisted nothing changed, a state no real machine
-	// produces (MAME asserts m_dskchg on every unload).
-	localparam [25:0] DSK_EMPTY_CY = 26'h3FFFFFF;
-	reg [25:0] dsk_int_empty_cy;
-	wire dsk_int_empty = (dsk_int_empty_cy != DSK_EMPTY_CY);
+			// The committer emits an image BYTE offset; the port takes words.
+			assign flp_wc_addr[24*fd +: 24] = BASE + {3'd0, wc_addr[fd][21:1]};
 
-	// any known type of disk image inserted?
-	assign dsk_int_ins = !dsk_int_empty && (dsk_int_ds || dsk_int_ss || dsk_int_mfm);
-	// at the end of a download latch file size
-	// -- Floppy mounts are BLOCK DEVICES -----------------------------------
-	// The media-change machinery below used to key off ioctl_download's start
-	// and end edges, which no longer exist for floppies:
-	//     download START  ->  img_mounted[slot]  (drop media, clear geometry)
-	//     during download ->  loader `loading`   (hold the empty timer at 0)
-	//     download END    ->  loader `done`      (latch the new geometry)
-	// GEOMETRY: a raw image is decided by SIZE, a DC42 image by its FORMAT
-	// BYTE. DC42 tags trail the sector data, so an 800K DC42 carries 838400
-	// payload bytes and matches no size test.
-	wire        flp_int_loading, flp_int_done, flp_int_dc42, flp_int_raw, flp_int_ro;
-	// The medium's own sidedness, sniffed at mount and held by the loader
-	// until the next one. Used directly rather than re-latched: it must
-	// survive a REMOUNT, and the geometry regs below are cleared at every one.
-	wire        flp_int_media_ds, flp_int_tags, flp_int_moof, flp_int_moof_hd;
-	wire [63:0] flp_int_size;
-	wire  [7:0] flp_int_fmt;
-	// The read (floppy_loader) and write (floppy_sd_writer) halves of this slot
-	// each drive their own sd_lba; one mux below picks between them, because a
-	// shared slot port with two drivers is Quartus Error 10028 (and Verilator
-	// would not have said a word). Same shape as MacPlus.sv:805.
-	wire [31:0] flp_ldr_lba, flp_sdw_lba;
-	wire        flp_ldr_rd;
-	// floppy_loader's header store, read by the writer (DC42 block 0)
-	wire  [5:0] flp_hdr_addr;
-	wire [15:0] flp_hdr_data;
-	// The guest's eject, as a single pulse. This is what triggers the DC42
-	// header's checksum rewrite, and the guest eject is the only moment it can
-	// happen: the file is still mounted in hps_io, so the slot still reaches
-	// it. An OSD unmount has already taken the file away.
-	reg  flp_eject_d;
-	wire flp_eject_pulse = diskEject[0] && !flp_eject_d;
-	always @(posedge clk_sys) flp_eject_d <= diskEject[0];
-	// COMPLETE 512-byte blocks in the FILE, and whether a PARTIAL block
-	// follows. flp_int_size is the PAYLOAD size, so DC42's 84-byte header
-	// goes back on to get the file's own length; a DC42 file never ends on a
-	// block boundary, so flp_file_tail is 1 for every DC42 mount, 0 for raw.
-	// The tail block IS writable: Main clips a write to the file's real end
-	// and never grows an OSD-mounted file, so the writer sends its full
-	// block and only the bytes that exist land.
-	wire [63:0] flp_file_bytes  = flp_int_size + (flp_int_dc42 ? 64'd84 : 64'd0);
-	wire [12:0] flp_file_blocks = flp_file_bytes[21:9];
-	wire        flp_file_tail   = |flp_file_bytes[8:0];
-	wire [23:0] flp_int_wr_addr;
-	wire [15:0] flp_int_wr_data;
-	wire        flp_int_wr_req;
-	wire        flp_loading = flp_int_loading;
-
-	floppy_loader #(.REGION_WORDS(64'h200000)) floppy_loader_int
-	(
-		.clk_sys(clk_sys), .reset(!pll_locked_s),
-		.img_mounted (img_mounted[VD_FLOPPY_INT]),
-		.img_size    (img_size),
-		.img_readonly(img_readonly | floppy_lock),
-		.sd_lba(flp_ldr_lba), .sd_rd(flp_ldr_rd),
-		.sd_ack(sd_ack[VD_FLOPPY_INT]),
-		.sd_buff_addr(sd_buff_addr), .sd_buff_dout(sd_buff_dout), .sd_buff_wr(sd_buff_wr),
-		.base_addr(24'h600000),
-		.wr_addr(flp_int_wr_addr), .wr_data(flp_int_wr_data),
-		.wr_req(flp_int_wr_req),   .wr_ack(flp_int_wr_ack),
-		.loading(flp_int_loading), .done(flp_int_done), .size(flp_int_size),
-		.readonly(flp_int_ro), .raw_img(flp_int_raw),
-		.is_dc42(flp_int_dc42),
-		.has_tags(flp_int_tags),
-		.is_moof(flp_int_moof),
-		.moof_hd(flp_int_moof_hd),
-		.media_ds(flp_int_media_ds),
-		.hdr_addr(flp_hdr_addr), .hdr_data(flp_hdr_data),
-		.dc42_fmt(flp_int_fmt)
-	);
-
-	// Write-protect is the loader's read-only latch, taken at the slot's own
-	// mount pulse from the image's read-only flag OR the OSD Floppy Write
-	// Protect, as a real disk's tab. DC42 is NOT excluded: the load path
-	// normalises the container away, so SDRAM holds pure sector data and a
-	// volatile write is container-agnostic. Only the write-BACK has to care
-	// which layout it is writing.
-	assign flp_int_wp = flp_int_ro;
-
-	// -- Committed sectors reach the user's file ---------------------------
-	// Everything upstream is volatile: the committer lands a verified sector
-	// in the SDRAM image, satisfying the guest's read-after-write verify, but
-	// a remount re-downloads the file over it. This is what makes it durable.
-	// write_ok is the single gate on a sector reaching the card, decided HERE
-	// and nowhere else: ~flp_int_wp, the same condition that unlocks WRTPRT.
-	// The writer keeps NO copy of the data - it queues sector numbers and
-	// fetches each block from SDRAM at write time, through the controller's
-	// Ethernet-DMA requester shared with pds_enet by eth_port_arb below.
-	wire        flp_int_sdw_busy;
-	wire        flp_sdw_wr;
-	wire        flp_mem_req, flp_mem_ack;
+			if (fd < FLOPPIES) begin : fitted
+				floppy_slot #(.BASE_WORD(BASE)) slot
+				(
+					.clk(clk_sys), .reset(!pll_locked_s),
+					.img_mounted(img_mounted[SLOT]), .img_size(img_size),
+					.img_readonly(img_readonly | floppy_lock),
+					.sd_lba(sd_lba[SLOT]), .sd_rd(sd_rd[SLOT]), .sd_wr(sd_wr[SLOT]),
+					.sd_ack(sd_ack[SLOT]), .sd_buff_addr(sd_buff_addr),
+					.sd_buff_dout(sd_buff_dout), .sd_buff_wr(sd_buff_wr),
+					.sd_buff_din(sd_buff_din[SLOT]),
+					.ldr_addr(flp_ldr_addr[24*fd +: 24]), .ldr_data(flp_ldr_data[16*fd +: 16]),
+					.ldr_req(flp_ldr_req[fd]), .ldr_ack(flp_ldr_ack[fd]),
+					.mem_req(flp_rd_req[fd]), .mem_addr(flp_rd_addr[fd]),
+					.mem_ack(flp_rd_ack[fd]), .mem_dout(flp_rd_dout),
+					.commit_done(wc_done[fd]), .commit_addr(wc_commit_addr[fd]),
+					.eject(diskEject[fd]),
+					.inserted(dsk_ins[fd]), .double_sided(dsk_800k[fd]),
+					.media_ds(dsk_media_ds[fd]), .mfm(dsk_mfm[fd]), .hd(dsk_hd[fd]),
+					.tags(dsk_tags[fd]), .moof_bytes(dsk_moof_bytes[23*fd +: 23]),
+					.write_protect(dsk_wp[fd])
+				);
+			end else begin : absent
+				assign sd_lba[SLOT]      = 32'd0;
+				assign sd_rd[SLOT]       = 1'b0;
+				assign sd_wr[SLOT]       = 1'b0;
+				assign sd_buff_din[SLOT] = 16'd0;
+				assign flp_ldr_addr[24*fd +: 24] = 24'd0;
+				assign flp_ldr_data[16*fd +: 16] = 16'd0;
+				assign flp_ldr_req[fd]   = 1'b0;
+				assign flp_rd_req[fd]    = 1'b0;
+				assign flp_rd_addr[fd]   = 24'd0;
+				assign dsk_ins[fd]       = 1'b0;
+				assign dsk_800k[fd]      = 1'b0;
+				assign dsk_media_ds[fd]  = 1'b1;
+				assign dsk_mfm[fd]       = 1'b0;
+				assign dsk_hd[fd]        = 1'b0;
+				assign dsk_tags[fd]      = 1'b0;
+				assign dsk_moof_bytes[23*fd +: 23] = 23'd0;
+				assign dsk_wp[fd]        = 1'b1;
+			end
+		end
+	endgenerate
 
 	// Card and floppy share the native port through locked ownership.
 	wire iie_native_req;
@@ -3095,42 +3039,29 @@ module emu
 	wire iie_native_ack;
 	wire [15:0] iie_native_dout;
 
+	// Both write-back readers share the card's one floppy port.
+	wire        flp_mem_req, flp_mem_ack;
 	wire [23:0] flp_mem_addr;
 	wire [15:0] flp_mem_dout;
-	floppy_sd_writer floppy_sd_writer_int
-	(
-		.clk             ( clk_sys ),
-		.reset           ( !pll_locked_s ),
-		.img_mounted     ( img_mounted[VD_FLOPPY_INT] ),
-
-		.commit_done     ( wc_done ),
-		.commit_addr     ( wc_commit_addr ),
-
-		.write_ok        ( ~flp_int_wp ),
-		.loader_busy     ( flp_int_loading ),
-		.dc42            ( flp_int_dc42 ),
-		.flush_req       ( flp_eject_pulse ),
-		.file_blocks     ( flp_file_blocks ),
-		.file_tail       ( flp_file_tail ),
-
-		// the floppy image's SDRAM base, as a WORD address — the same
-		// $600000 floppy_loader is given and wc_word_addr adds below
-		.img_base        ( 24'h600000 ),
-		.hdr_addr        ( flp_hdr_addr ),
-		.hdr_data        ( flp_hdr_data ),
-
-		.mem_req         ( flp_mem_req ),
-		.mem_addr        ( flp_mem_addr ),
-		.mem_ack         ( flp_mem_ack ),
-		.mem_dout        ( flp_mem_dout ),
-
-		.sd_lba          ( flp_sdw_lba ),
-		.sd_wr           ( flp_sdw_wr ),
-		.sd_ack          ( sd_ack[VD_FLOPPY_INT] ),
-		.sd_buff_addr_i  ( sd_buff_addr ),
-		.sd_buff_din     ( sd_buff_din[VD_FLOPPY_INT] ),
-		.busy            ( flp_int_sdw_busy )
-	);
+	generate
+		if (FLOPPIES > 1) begin : floppy_rd_arb
+			eth_port_arb arb
+			(
+				.clk(clk_sys), .reset(!pll_locked_s),
+				.a_req(flp_rd_req[0]), .a_we(1'b0), .a_addr(flp_rd_addr[0]), .a_din(16'd0),
+				.a_ack(flp_rd_ack[0]), .a_dout(flp_rd_dout),
+				.b_req(flp_rd_req[1]), .b_we(1'b0), .b_addr(flp_rd_addr[1]), .b_din(16'd0),
+				.b_ack(flp_rd_ack[1]), .b_dout(),
+				.m_req(flp_mem_req), .m_we(), .m_addr(flp_mem_addr), .m_din(),
+				.m_ack(flp_mem_ack), .m_dout(flp_mem_dout)
+			);
+		end else begin : floppy_rd_one
+			assign flp_mem_req  = flp_rd_req[0];
+			assign flp_mem_addr = flp_rd_addr[0];
+			assign flp_rd_ack   = {1'b0, flp_mem_ack};
+			assign flp_rd_dout  = flp_mem_dout;
+		end
+	endgenerate
 
 	// The controller's eth port, shared: pds_enet (priority) and the floppy
 	// writer. The arbiter locks the grant through ack-fall and registers the
@@ -3153,61 +3084,10 @@ module emu
 		.m_din  ( mem_eth_din  ), .m_ack ( mem_eth_ack ), .m_dout ( mem_eth_dout )
 	);
 
-	// The loader owns the slot while it is streaming an image in. The writer
-	// aborts to idle on the mount pulse and refuses to start while
-	// loader_busy, so the lba mux normally only chooses between idle values.
-	// sd_wr is masked as the belt to that brace: sd_ack is shared per SLOT,
-	// so a writer FSM left running during a mount would be walked forward by
-	// the loader's acks.
-	assign sd_lba[VD_FLOPPY_INT] = flp_int_loading ? flp_ldr_lba : flp_sdw_lba;
-	assign sd_rd [VD_FLOPPY_INT] = flp_ldr_rd;
-	assign sd_wr [VD_FLOPPY_INT] = flp_int_loading ? 1'b0        : flp_sdw_wr;
-
-	// diskEject is set by macos on eject
-	always @(posedge clk_sys) begin
-		// Mount pulse = the change event: drop the media at once and hold the
-		// timer at 0 for the whole load. The old geometry is meaningless once
-		// streaming begins, and clearing the regs means a wrong-sized file
-		// leaves the drive EMPTY rather than re-inserting stale geometry.
-		if(img_mounted[VD_FLOPPY_INT]) begin
-			dsk_int_ds  <= 0;
-			dsk_int_ss  <= 0;
-			dsk_int_mfm <= 0;
-			dsk_int_hd  <= 0;
-			dsk_int_empty_cy <= 26'd0;
-		end
-		else if(flp_int_loading)
-			dsk_int_empty_cy <= 26'd0;
-		else if(dsk_int_empty_cy != DSK_EMPTY_CY)
-			dsk_int_empty_cy <= dsk_int_empty_cy + 26'd1;
-
-		if(flp_int_done) begin
-			// GCR (IWM path). DC42: disk_format byte (rusty-backup dc42.rs,
-			// 0x50 = 0/1/2/3 = 400G/800G/720M/1440M — authoritative and
-			// tag-agnostic). Raw: the payload size.
-			dsk_int_ds  <= flp_int_moof ? (flp_int_media_ds && !flp_int_moof_hd) : flp_int_dc42 ? (flp_int_fmt == 8'd1) : (flp_int_size == 64'd819200);
-			dsk_int_ss  <= flp_int_moof ? !flp_int_media_ds : flp_int_dc42 ? (flp_int_fmt == 8'd0) : (flp_int_size == 64'd409600);
-			// MFM (ISM path): 720K DD / 1.44MB HD
-			dsk_int_mfm <= flp_int_moof ? flp_int_moof_hd : (flp_int_dc42 ? (flp_int_fmt == 8'd2 || flp_int_fmt == 8'd3)
-			                            : (flp_int_size == 64'd737280 || flp_int_size == 64'd1474560));
-			dsk_int_hd  <= flp_int_moof ? flp_int_moof_hd : (flp_int_dc42 ? flp_int_fmt == 8'd3 : flp_int_size == 64'd1474560);
-		end
-
-		if(diskEject[0]) begin
-			dsk_int_ds <= 0;
-			dsk_int_ss <= 0;
-			dsk_int_mfm <= 0;
-			dsk_int_hd <= 0;
-		end
-	end
-
-
 	// Download addresses (SDRAM word addresses):
 	//   ROM:      $500000 + offset
 	//   Floppy 1: $600000 + offset
-	//   ($700000 was Floppy 2, removed 2026-09-15. addrController_top still
-	//    maps the region for floppyExt's read path — that drive now never has
-	//    media, so nothing is fetched from it.)
+	//   Floppy 2: $800000 + offset
 	reg [22:0] dio_a;
 	reg [15:0] dio_data;
 
@@ -3240,54 +3120,26 @@ module emu
 		else if (sdram_dl_ack && dio_download) ioctl_wait <= 0;
 	end
 
-	// -- SDRAM download-port arbitration ----------------------------------
-	// Three requesters share the one write port: the ROM download, the floppy
-	// loader and the write committer. The ROM outranks the others - it only
-	// happens at core start with the CPU in reset - and a requester that
-	// collides stalls with its request still up, which the LEVEL handshake
-	// tolerates. The LOCK matters: without it one requester raising wr_req
-	// mid-word steals the port and abandons the in-flight word, which costs
-	// a sector two bytes. Loader and committer are very nearly exclusive, but
-	// a committer mid-drain when a new image is mounted is reachable.
-	localparam DLG_LDR = 1'b0;   // the mount-time loader
-	localparam DLG_WC  = 1'b1;   // the write committer
-	reg  dl_grant;
-	reg  dl_locked;
-	always @(posedge clk_sys) begin
-		if (!pll_locked_s) begin
-			dl_grant  <= DLG_LDR;
-			dl_locked <= 1'b0;
-		end else if (dio_download) begin
-			dl_locked <= 1'b0;          // a ROM download outranks both
-		end else if (dl_locked) begin
-			// hold the grant for as long as the winner keeps its request up
-			if ((dl_grant == DLG_LDR && !flp_int_wr_req) ||
-			    (dl_grant == DLG_WC  && !wc_req))
-				dl_locked <= 1'b0;
-		end else if (flp_int_wr_req) begin
-			dl_grant <= DLG_LDR; dl_locked <= 1'b1;
-		end else if (wc_req) begin
-			dl_grant <= DLG_WC;  dl_locked <= 1'b1;
-		end
-	end
+	// The ROM download, image loaders and write committers share the SDRAM
+	// download port. The ROM outranks the rest: it only loads at core start,
+	// with the CPU in reset.
+	wire        flp_dl_req;
+	wire [23:0] flp_dl_addr;
+	wire [15:0] flp_dl_data;
+	floppy_dl_arb floppy_dl_arb_i
+	(
+		.clk(clk_sys), .reset(!pll_locked_s), .hold(dio_download),
+		.req({wc_req, flp_ldr_req}),
+		.addr({flp_wc_addr, flp_ldr_addr}),
+		.data({wc_data[1], wc_data[0], flp_ldr_data}),
+		.ack({wc_ack, flp_ldr_ack}),
+		.m_req(flp_dl_req), .m_addr(flp_dl_addr), .m_data(flp_dl_data),
+		.m_ack(sdram_dl_ack)
+	);
 
-	wire dl_ldr_sel = dl_locked && (dl_grant == DLG_LDR) && !dio_download;
-	wire dl_wc_sel  = dl_locked && (dl_grant == DLG_WC)  && !dio_download;
-
-	// The committer emits an image BYTE offset (the dskReadAddr convention);
-	// the port is word-addressed, so halve it and add the image base here — the
-	// one place that knows where the floppy image lives.
-	wire [23:0] wc_word_addr = 24'h600000 + {3'd0, wc_addr[21:1]};
-
-	wire        dl_req_mux  = dio_download ? ioctl_wait :
-	                          dl_wc_sel    ? wc_req     : flp_int_wr_req;
-	wire [23:0] dl_addr_mux = dio_download ? {1'b0, dio_a[22:0]} :
-	                          dl_wc_sel    ? wc_word_addr        : flp_int_wr_addr;
-	wire [15:0] dl_data_mux = dio_download ? dio_data :
-	                          dl_wc_sel    ? wc_data  : flp_int_wr_data;
-
-	wire flp_int_wr_ack = sdram_dl_ack && dl_ldr_sel;
-	assign wc_ack       = sdram_dl_ack && dl_wc_sel;
+	wire        dl_req_mux  = dio_download ? ioctl_wait            : flp_dl_req;
+	wire [23:0] dl_addr_mux = dio_download ? {1'b0, dio_a[22:0]}   : flp_dl_addr;
+	wire [15:0] dl_data_mux = dio_download ? dio_data              : flp_dl_data;
 
 	// (Floppy-download acceptance counters removed 2026-07-16 with their PFL1
 	// sel-3 readout — recover from git history with the floppy probes.)
@@ -3310,9 +3162,9 @@ module emu
 	////////////////////////// SDRAM /////////////////////////////////
 
 	// SDRAM Address mapping for Mac LC (V8-style):
-	// memoryAddr[22:0] is already the SDRAM word address from addrController
+	// memoryAddr is already the SDRAM word address from addrController
 	// Download path uses dio_a[22:0] directly
-	wire [24:0] sdram_addr = {2'b00, memoryAddr[22:0]};
+	wire [24:0] sdram_addr = {1'b0, memoryAddr};
 	wire [15:0] sdram_din  = memoryDataOut;
 	wire  [1:0] sdram_ds   = { !_memoryUDS, !_memoryLDS };
 	wire        sdram_we   = !_ramWE;
@@ -3418,7 +3270,7 @@ module emu
 	reg [15:0] sdram_din_q;
 	reg  [1:0] sdram_ds_q;
 	reg        sdram_we_q, sdram_oe_q;
-	reg        sdram_flpwin_q, sdram_flpguard_q;
+	reg        sdram_flpguard_q;
 	reg        sdram_dlreq_q, sdram_dlslot_q;
 	reg [23:0] sdram_dladdr_q;
 	reg [15:0] sdram_dldin_q;
@@ -3428,12 +3280,7 @@ module emu
 		sdram_ds_q       <= sdram_ds;
 		sdram_we_q       <= sdram_we;
 		sdram_oe_q       <= sdram_oe;
-		// ...and while a mount is streaming: SDRAM is being overwritten, so a
-		// read window would serve the previous image. flp_present already goes
-		// low during a load, so this is belt-and-braces - but the floppy window
-		// and the download slot are the SAME slot, so make it structural.
-		sdram_flpwin_q   <= (dskReadAckInt || dskReadAckExt) && !dio_download && !flp_loading;
-		sdram_flpguard_q <= flp_guard && !dio_download && !flp_loading;
+		sdram_flpguard_q <= flp_guard && !dio_download;
 		sdram_dlreq_q    <= dl_req_mux;
 		sdram_dlslot_q   <= dioBusControl;
 		sdram_dladdr_q   <= dl_addr_mux;
@@ -3553,7 +3400,10 @@ module emu
 		// persists and is served after the download.
 		.flp_win        ( (dskReadAckInt || dskReadAckExt) && !dio_download ),
 		.flp_addr       ( sdram_addr[23:0] ),
-		.flp_guard      ( sdram_flpguard_q         ),
+		// Both edges matter. Live: the registered copy lets a CPU access start
+		// one tick too late to finish before the window. Registered: sdram_addr_q
+		// still holds the floppy address for a tick after the window.
+		.flp_guard      ( flp_guard || sdram_flpguard_q ),
 
 		// download port (see the root-cause note in rtl/sdram.v)
 		.dl_req         ( sdram_dlreq_q            ),

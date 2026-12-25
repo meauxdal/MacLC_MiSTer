@@ -470,9 +470,9 @@ always @(posedge clk_64) begin
 			// (req_eth already excludes any live CPU level, so the eth leg of
 			// these muxes can only be reached with the other three false)
 			sd_cmd  <= CMD_ACTIVE;
-			sd_addr <= req_flp ? { 1'b0, flp_addr[19:8] } :
-			           req_dl  ? { 1'b0, dl_addr[19:8]  } :
-			           req_cpu ? { 1'b0, addr[19:8] }     : { 1'b0, eth_addr[19:8] };
+			sd_addr <= req_flp ? { flp_addr[23], flp_addr[19:8] } :
+			           req_dl  ? { dl_addr[23],  dl_addr[19:8]  } :
+			           req_cpu ? { addr[23],     addr[19:8] }     : { eth_addr[23], eth_addr[19:8] };
 			sd_ba   <= req_flp ? flp_addr[21:20]          :
 			           req_dl  ? dl_addr[21:20]           :
 			           req_cpu ? addr[21:20]              : eth_addr[21:20];

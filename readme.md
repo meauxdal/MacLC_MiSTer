@@ -130,7 +130,7 @@ commands and MiSTer's Main serves a folder on the SD card as shared storage.
 
 1. Put files in `games/MacLC/shared` on the SD card (or set `SHARED_FOLDER=` in
    `MiSTer.ini` to point elsewhere).
-2. Install the client, once: copy [`releases/BlueSCSI Toolkit for MiSTer.dsk`](releases/) to your `MACLC` folder, boot the Mac, and mount the image with **Floppy**. When it appears on the desktop, copy its contents to a folder on your boot volume, then eject it; you won't need it again. (The disk is not bootable, so don't mount it before the Mac has started.)
+2. Install the client, once: copy [`releases/BlueSCSI Toolkit for MiSTer.dsk`](releases/) to your `MACLC` folder, boot the Mac, and mount the image with **3.5 Floppy 1**. When it appears on the desktop, copy its contents to a folder on your boot volume, then eject it; you won't need it again. (The disk is not bootable, so don't mount it before the Mac has started.)
 3. Run **BlueSCSI SD Transfer** from that folder. It lists the shared folder: **Download** copies a file to the Mac, and **File → Upload File** copies one back to the SD card.
 
 Both directions are verified and perform at roughly 120 KB/s down and 170 KB/s up.
@@ -154,7 +154,7 @@ File transfer, CUE/BIN and CHD CD images, CD swapping and Ethernet need support 
 
 ## Floppy disk support
 
-**Floppy reading and writing work** — 800 KB GCR and 1.44 MB MFM. Mount images through the OSD's **Floppy** slot.
+**Floppy reading and writing work** — 800 KB GCR and 1.44 MB MFM. Mount images through the OSD's **3.5 Floppy** slots.
 
 **MOOF** (`.moof`): read-only bitstreams up to 4 MiB. Supported geometries are 400 KB and 800 KB GCR and 1.44 MB HD MFM.
 
@@ -191,7 +191,7 @@ The natural flow is the real-Mac one:
   copes, but may complain — real Macs never experience this (their drives only eject
   under software control), so prefer the eject-first flow.
 
-The **Floppy** slot is the LC's internal SuperDrive, the drive the Mac boots from and the only one that can read 1.44 MB MFM disks. The LC has no external floppy port, so there is only one drive.
+The LC could be ordered with a second internal SuperDrive in place of its hard disk, so the core has both: **3.5 Floppy 1** and **3.5 Floppy 2**. Both read and write every supported format, and the SCSI hard disks stay available. The Apple IIe Card sees both as SmartPort drives. Floppy 2 needs a Main_MiSTer that knows slot 10; with an older one, picking a disk for it replaces the image on SCSI ID 0. The LC II had one floppy connector, so its build has one drive.
 
 ### Booting from a floppy
 

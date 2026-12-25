@@ -63,10 +63,7 @@
 module floppy
 #(
 	// 0 strips the ENTIRE write path: engine, decoder, committer, anchors. The
-	// external drive never has media and has writeProtect tied high, so its
-	// write path can do nothing, but instantiated it still costs a decoder
-	// (about 1 M10K). Nothing drive-visible changes: it answers every register
-	// exactly as before and simply cannot accept a byte.
+	// drive answers every register as before but cannot accept a byte.
 	parameter WRITE_SUPPORT = 1,
 
 	// MFM byte cadence, in cep ticks: 129 = 16us (HD), 259 = 32us (DD) at

@@ -243,7 +243,7 @@ module emu
 	wire dioBusControl;
 	wire cpuBusControl;
 	wire flp_guard;
-	wire [22:0] memoryAddr;  // 23-bit SDRAM word address from address controller
+	wire [23:0] memoryAddr;  // SDRAM word address from address controller
 	wire [15:0] memoryDataOut;
 	wire memoryLatch;
 	// peripherals
@@ -695,7 +695,7 @@ module emu
 	wire dsk_int_ins;
 	addrController_top ac0
 	(
-		.flp_present(dsk_int_ins),
+		.flp_present({1'b0, dsk_int_ins}),
 		.clk(clk_sys),
 `ifdef MACLCII
 		.clk16_hold(clk16_hold),
@@ -964,7 +964,12 @@ module emu
 	// Forward declaration: the floppy fetch byte is assigned further down,
 	// after the RAM instantiation that produces ram_do_raw.
 	wire [15:0] extra_rom_data_demux;
-	dataController_top #(SCSI_DEVS) dc0
+	dataController_top #(
+`ifdef SIM_FLOPPY2
+		.EXT_DRIVE(1),
+`endif
+		.SCSI_DEVS(SCSI_DEVS)
+	) dc0
 	(
 		.clk32(clk_sys),
 		.clk8_en_p(clk8_en_p),
@@ -1034,7 +1039,7 @@ module emu
 		.vid_alt(vid_alt),
 
 
-		// second floppy removed 2026-09-15 — drive 1 is permanently empty
+		// SIM_FLOPPY2 fits the second drive, always empty here
 		.insertDisk({1'b0, dsk_int_ins}),
 		.diskSides({1'b0, dsk_int_ds}), .diskTags(2'b00), .diskMoofBytes(46'd0),
 		// sim.v has no floppy_loader (images arrive by ioctl_download here),
@@ -1055,6 +1060,8 @@ module emu
 		// hps_io block device behind the floppy slot, so there is no .dsk to
 		// write back to. floppy_sd.v is exercised by its own bench.
 		.wrCommitAddr(), .wrSdBufAddr(), .wrSdBufData(), .wrSdBufWr(),
+		.wrSdAddrExt(), .wrSdDataExt(), .wrSdReqExt(), .wrSdAckExt(1'b0),
+		.wrCommitDoneExt(), .wrCommitAddrExt(),
 		.diskHD({1'b0, dsk_int_hd}),
 		.diskEject(diskEject),
 		.dskReadAddrInt(dskReadAddrInt),
@@ -1179,8 +1186,6 @@ module emu
 	// Download addresses (SDRAM word addresses):
 	//   ROM:      $500000 + offset
 	//   Floppy 1: $600000 + offset
-	//   ($700000 was Floppy 2, removed 2026-09-15; addrController still maps
-	//    the region for floppyExt's read path, which never has media now)
 	reg [22:0] dio_a;
 	reg [15:0] dio_data;
 
@@ -1246,7 +1251,7 @@ module emu
 	// This also removes a real sim-vs-FPGA divergence: the old sim path fired
 	// on `ioctl_wr` rather than the dioBusControl slot, and skipped the DC42
 	// header offset that MacLC.sv applies via dio_a.
-	wire [24:0] ram_addr = {2'b00, memoryAddr[22:0]};
+	wire [24:0] ram_addr = {1'b0, memoryAddr};
 	wire [15:0] ram_din  = memoryDataOut;
 	wire  [1:0] ram_ds   = { !_memoryUDS, !_memoryLDS };
 	wire        ram_we   = !_ramWE;
@@ -1328,7 +1333,7 @@ module emu
 		// floppy windows claim — so a pending floppy fetch would starve them.
 		.flp_win        ( (dskReadAckInt || dskReadAckExt) && !dio_download ),
 		.flp_addr       ( ram_addr[23:0] ),
-		.flp_guard      ( ram_flpguard_q ),
+		.flp_guard      ( (flp_guard && !dio_download) || ram_flpguard_q ),
 
 		// download port (see the root-cause note above / in rtl/sdram.v)
 		.dl_req         ( ram_dlreq_q  ),

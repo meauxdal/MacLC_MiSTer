@@ -89,9 +89,7 @@ module swim
 	// question -- see rtl/floppy.v doubleSidedDisk.
 	input [1:0] mediaSides,
 	input [1:0] diskMFM,    // disk is MFM-format (ISM path): {ext,int}
-	// Committed-sector SDRAM write port, INTERNAL DRIVE ONLY. The external
-	// drive is built with WRITE_SUPPORT=0 (see its instantiation), so it has
-	// no committer to arbitrate with and none of this is per-drive.
+	// Committed-sector SDRAM write port, internal drive.
 	output [21:0] wrSdAddr,
 	output [15:0] wrSdData,
 	output        wrSdReq,
@@ -102,10 +100,17 @@ module swim
 	output  [7:0] wrSdBufAddr,
 	output [15:0] wrSdBufData,
 	output        wrSdBufWr,
+	// The same port for the external drive.
+	output [21:0] wrSdAddrExt,
+	output [15:0] wrSdDataExt,
+	output        wrSdReqExt,
+	input         wrSdAckExt,
+	output        wrCommitDoneExt,
+	output [21:0] wrCommitAddrExt,
 	input [1:0] writeProtect, // 1 = this drive refuses writes: the OSD write
 	                        // enable is off or the slot mounted read-only.
 	                        // The container is NOT a term -- DC42 is writable
-	                        // (MacLC.sv flp_int_wp; the writer does the
+	                        // (floppy_slot.sv; the writer does the
 	                        // two-block RMW). Drives WRTPRT.
 	input [1:0] diskHD,     // disk is 1.44MB HD: {ext,int}
 
@@ -401,8 +406,7 @@ module swim
 	);
 
 	generate if (EXT_DRIVE) begin : ext
-	// TODO: WRITE_SUPPORT and media for the second drive.
-	floppy #(.WRITE_SUPPORT(0)) floppyExt
+	floppy floppyExt
 	(
 		.clk(clk),
 		.cep(cep),
@@ -417,20 +421,19 @@ module swim
 		._enable(ism_mode ? ~ism_selonly_ext : ~diskEnableExt),
 		.writeData(dataInLo),          // live bus value, not a register
 		.writeReq(writeReqExt),
-		// WRITE_SUPPORT(0): no write path, so nothing consumes this.
-		.writeMode(1'b0),
+		.writeMode(iwmWriteMode),
 		.writeProtect(writeProtect[1]),
 		.writeBusy(writeBusyExt),
 		.writeUnderrun(writeUnderrunExt),
 		.wrSecValid(),
 		.wrSecNum(),
 		.wrSecAddr(),
-		.wrSdAddr(),
-		.wrSdData(),
-		.wrSdReq(),
-		.wrSdAck(1'b0),
-		.wrCommitDone(),
-		.wrCommitAddr(),
+		.wrSdAddr(wrSdAddrExt),
+		.wrSdData(wrSdDataExt),
+		.wrSdReq(wrSdReqExt),
+		.wrSdAck(wrSdAckExt),
+		.wrCommitDone(wrCommitDoneExt),
+		.wrCommitAddr(wrCommitAddrExt),
 		.wrSdBufAddr(),
 		.wrSdBufData(),
 		.wrSdBufWr(),
@@ -457,12 +460,11 @@ module swim
 		.mfm_hd(diskHD[1]),
 		.mfm_byte(mfm_byte_ext),
 		.mfm_sector(mfm_sector_ext),
-		// WRITE_SUPPORT(0) and never any media: the stream is tied off
-		.mfm_wr_byte(8'h00),
-		.mfm_wr_mark(1'b0),
-		.mfm_wr_stb(1'b0),
-		.mfm_wr_anchor(5'd1),
-		.mfm_wr_anchor_ok(1'b0),
+		.mfm_wr_byte(mfm_wr_byte),
+		.mfm_wr_mark(mfm_wr_mark),
+		.mfm_wr_stb(mfm_wr_stb && ism_devsel_ext),
+		.mfm_wr_anchor(ism_anchor_sector),
+		.mfm_wr_anchor_ok(ism_anchor_ok),
 		.mfm_mark(mfm_mark_ext),
 		.mfm_crc0(mfm_crc0_ext),
 		.mfm_stb(mfm_stb_ext)
@@ -481,6 +483,11 @@ module swim
 	assign mfm_mark_ext = 1'b0;
 	assign mfm_crc0_ext = 1'b0;
 	assign mfm_stb_ext = 1'b0;
+	assign wrSdAddrExt = 22'd0;
+	assign wrSdDataExt = 16'd0;
+	assign wrSdReqExt = 1'b0;
+	assign wrCommitDoneExt = 1'b0;
+	assign wrCommitAddrExt = 22'd0;
 	end endgenerate
 
 	wire [7:0] readData = selectExternalDrive ? readDataExt : readDataInt;

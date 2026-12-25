@@ -44,7 +44,7 @@ module addrController_top(
 	input pds_claim,
 
 	// RAM/ROM:
-	output [22:0] memoryAddr,  // 23-bit SDRAM word address
+	output [23:0] memoryAddr,  // SDRAM word address
 	output _memoryUDS,
 	output _memoryLDS,
 	output _romOE,
@@ -57,8 +57,8 @@ module addrController_top(
 	                       // sequencer must not start a CPU access (Phase C)
 	input  cpu_wr_ack,     // demand write acked (sdram cpu_done): strobes the
 	                       // VRAM BRAM write mirror once per CPU write cycle
-	input  flp_present,    // a disk is in either drive: only then do floppy fetch
-	                       // windows (and their CPU guard) run at all — see flp_ok
+	input  [1:0] flp_present, // {ext,int} a disk is in that drive: only then do its
+	                       // fetch windows (and their CPU guard) run — see flp_ok
 	input  dio_download,   // HPS is writing SDRAM (image download) — invalidates
 	                       // the floppy served-address cache, see below
 
@@ -175,7 +175,8 @@ module addrController_top(
 	//   $100000-$4FFFFF  SIMM RAM (up to 8MB)
 	//   $500000-$53FFFF  ROM (512KB)
 	//   $580000-$5BFFFF  VRAM (512KB)
-	//   $600000-$7FFFFF  Internal floppy image (4 MiB)
+	//   $600000-$7FFFFF  Floppy 1 image (4 MiB)
+	//   $800000-$9FFFFF  Floppy 2 image (4 MiB)
 	// ============================================================
 
 	// Decode SIMM size from the PHYSICAL config, NOT the ROM-written register.
@@ -284,8 +285,8 @@ module addrController_top(
 `endif
 
 	// Floppy disk addresses: byte offset → SDRAM word
-	wire [22:0] dsk_int_sdram_word = 23'h600000 + {2'b0, dskReadAddrInt[21:1]};
-	wire [22:0] dsk_ext_sdram_word = 23'h700000 + {2'b0, dskReadAddrExt[21:1]};
+	wire [23:0] dsk_int_sdram_word = 24'h600000 + {3'b0, dskReadAddrInt[21:1]};
+	wire [23:0] dsk_ext_sdram_word = 24'h800000 + {3'b0, dskReadAddrExt[21:1]};
 
 	// CPU address mux (selects based on address decode)
 	wire [22:0] cpu_sdram_word = selectVRAM ? vram_sdram_word :
@@ -365,9 +366,11 @@ module addrController_top(
 	// with a floppy mounted BYTE-FOR-BYTE identical to the configuration that
 	// was hardware-validated, and only reclaims the bandwidth in the case where
 	// the floppy path is provably idle.
-	wire flp_ok = !dio_download && flp_present;
-	assign dskReadAckInt = (extraBusControl == 1'b1) && (extra_slot_count == 0) && flp_ok;
-	assign dskReadAckExt = (extraBusControl == 1'b1) && (extra_slot_count == 1) && flp_ok;
+	// Per drive: an empty drive costs nothing, and a drive whose image is still
+	// loading is not present, so it cannot disturb the other drive's fetches.
+	wire [1:0] flp_ok = flp_present & {2{!dio_download}};
+	assign dskReadAckInt = (extraBusControl == 1'b1) && (extra_slot_count == 0) && flp_ok[0];
+	assign dskReadAckExt = (extraBusControl == 1'b1) && (extra_slot_count == 1) && flp_ok[1];
 	// extra_slot_count == 2 is now idle (legacy sound DMA removed)
 
 	// flp_guard: a pending floppy window fires this rotation — hold off new
@@ -377,14 +380,15 @@ module addrController_top(
 	// (not just its last 3 ticks) costs the CPU at most one extra slot only
 	// while a floppy fetch is actually pending, and makes the guard's rise
 	// race-free against the sequencer's clk_64 sampling.
-	assign flp_guard = ((extra_slot_count == 2'd0) || (extra_slot_count == 2'd1)) &&
-	                   ((busCycle == 2'b01) || (busCycle == 2'b10)) && flp_ok;
+	assign flp_guard = (((extra_slot_count == 2'd0) && flp_ok[0]) ||
+	                    ((extra_slot_count == 2'd1) && flp_ok[1])) &&
+	                   ((busCycle == 2'b01) || (busCycle == 2'b10));
 
 	// Final SDRAM word address output
 	assign memoryAddr =
 		dskReadAckInt ? dsk_int_sdram_word :
 		dskReadAckExt ? dsk_ext_sdram_word :
-		addr_mux;
+		{1'b0, addr_mux};
 
 	// ============================================================
 	// Address decoder

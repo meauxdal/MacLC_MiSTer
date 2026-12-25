@@ -98,8 +98,8 @@ module floppy_loader #(parameter [63:0] REGION_WORDS = 64'h100000)
 	localparam DC42_HDR_WORDS = 24'd42;   // 84 bytes
 
 	localparam [63:0] REGION_BYTES = REGION_WORDS * 64'd2;
-	wire region_valid = REGION_WORDS != 0 && REGION_WORDS <= 64'h800000 &&
-	                    {40'd0, base_addr} + REGION_WORDS <= 64'h800000;
+	wire region_valid = REGION_WORDS != 0 &&
+	                    {40'd0, base_addr} + REGION_WORDS <= 64'h1000000;
 	wire [63:0] file_words = (img_size_l >> 1) + {63'd0, img_size_l[0]};
 
 	wire [15:0] sw_data = {sd_buff_dout[7:0], sd_buff_dout[15:8]};   // byte swap,
@@ -917,6 +917,50 @@ module eth_port_arb
 			default: grant <= G_NONE;
 			endcase
 		end
+	end
+
+endmodule
+
+// Shares the SDRAM download port between the image loaders and the write
+// committers, lowest index first. The grant is LOCKED until the winner drops
+// its request: switching mid-word abandons the word in flight, which costs a
+// sector two bytes. A new grant also waits for the last word's ack to fall.
+module floppy_dl_arb #(parameter N = 4)
+(
+	input                  clk,
+	input                  reset,
+	input                  hold,      // a ROM download has the port
+	input          [N-1:0] req,       // LEVEL: held until ack
+	input       [24*N-1:0] addr,
+	input       [16*N-1:0] data,
+	output reg     [N-1:0] ack,
+	output                 m_req,
+	output reg      [23:0] m_addr,
+	output reg      [15:0] m_data,
+	input                  m_ack
+);
+
+	reg [N-1:0] grant;                // one-hot; 0 = free
+	assign m_req = |(grant & req) && !hold;
+
+	integer i;
+	always @* begin
+		m_addr = 24'd0;
+		m_data = 16'd0;
+		ack    = {N{1'b0}};
+		for (i = 0; i < N; i = i + 1) if (grant[i]) begin
+			m_addr = m_addr | addr[24*i +: 24];
+			m_data = m_data | data[16*i +: 16];
+			ack[i] = m_ack && !hold;
+		end
+	end
+
+	always @(posedge clk) begin
+		if (reset || hold)        grant <= {N{1'b0}};
+		else if (|grant) begin
+			if (!(|(grant & req))) grant <= {N{1'b0}};
+		end
+		else if (!m_ack)          grant <= req & (~req + 1'b1);
 	end
 
 endmodule
