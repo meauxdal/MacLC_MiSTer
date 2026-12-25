@@ -1,6 +1,8 @@
 # Mac LC II: the LC with a 68030 and 4 MB on the board.
 # MacLC.qsf, with the scaler's DDR3 port held shut through the first reset
 source configs/maclc_guarded.tcl
+# Seed 4 (from MacLC.qsf) misses hold on the SDRAM write data here.
+set_global_assignment -name SEED 7
 set_global_assignment -name VERILOG_MACRO "MACLCII=1"
 set_global_assignment -name QIP_FILE rtl/cpu/mc68030.qip
 set_global_assignment -name VERILOG_FILE rtl/pll_lcii.v
