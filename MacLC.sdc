@@ -321,35 +321,10 @@ if {[get_collection_size [get_registers -nowarn {*crt_tv|*}]] != 0} {
     set_false_path -to [get_pins -compatibility_mode {*emu|tv_reset_pipe*|clrn}]
     set_false_path -to [get_registers {*tv_mem_reset_meta}]
 
-    foreach pointer {wr rd} {
-        set gray [get_registers [format {*crt_tv|*|capture_fifo|%s_gray[*]*} $pointer]]
-        set meta [get_registers [format {*crt_tv|*|capture_fifo|%s_gray_meta[*]*} $pointer]]
-        if {[get_collection_size $gray] == 0 || [get_collection_size $meta] == 0} {
-            error "TV capture FIFO Gray endpoints missing"
-        }
-        # One bit changes per step, so the pointer is safe while its bits land
-        # within one source clock: 15.4 ns for rd, 17 ns or more for wr. The
-        # delay limit was 8.0 and a TV525 fit missed it by 0.044 ns (2026-12-25).
-        set_max_delay 12.0 -from $gray -to $meta
-        set_max_skew 8.0 -from $gray -to $meta
-        # A loose minimum preserves Quartus 17 skew analysis on async heads.
-        set_min_delay -100.0 -from $gray -to $meta
-    }
-    set_false_path -to [get_registers {*crt_tv|*|pair_meta *crt_tv|*|line_meta *crt_tv|*|pair_ack_meta *crt_tv|*|line_ack_meta *crt_tv|*|display_meta}]
-    # Payloads remain held while their request/acknowledge toggles cross.
-    foreach {source_pattern destination_pattern} {
-        {*crt_tv|*|line_payload[*]} {*crt_tv|*|store|*}
-        {*crt_tv|*|store|display_width[*]} {*crt_tv|*|picture_width[*]}
-        {*crt_tv|*|store|display_height[*]} {*crt_tv|*|picture_height[*]}
-    } {
-        set payload [get_registers $source_pattern]
-        set receivers [get_registers $destination_pattern]
-        if {[get_collection_size $payload] == 0 || [get_collection_size $receivers] == 0} {
-            error "TV held mailbox endpoint missing"
-        }
-        set_max_delay 20.0 -from $payload -to $receivers
-        set_false_path -hold -from $payload -to $receivers
-    }
+    # The pipeline's own crossings. The dot clock is reconfigured up to
+    # 58.742 MHz, 17.0 ns, and STA only knows the setting it starts with.
+    source rtl/TV525/tv525_constraints.tcl
+    tv525_constrain crt_tv $native_video_clocks $tv_memory_clocks $tv525_clocks 17.0
 }
 # DDR3 port reset synchronizer (rtl tv_mem_reset_meta, present in every build).
 set tv_mem_reset_head [get_registers -nowarn {*tv_mem_reset_meta}]

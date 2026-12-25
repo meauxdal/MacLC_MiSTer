@@ -1,9 +1,11 @@
 """Evaluate core timing constraints with collection mocks, including negative cases."""
 from pathlib import Path
 import re
+import os
 import tkinter
 
 ROOT=Path(__file__).resolve().parents[1]
+os.chdir(ROOT)   # MacLC.sdc sources the TV525 limits by relative path
 NATIVE='emu|pllv|pll_inst|divclk'
 MEMORY='emu|pll|pll_inst|mem|divclk'
 SDRAM='emu|pll|pll_inst|sys|divclk'
@@ -25,8 +27,9 @@ def check(enabled,missing=None):
         regs+=['emu|pds_bridge|'+name for name in ('command_payload[0]','response_payload[0]',
                 'source_readdata[0]','reading','address[0]','writedata[0]','byteenable[0]',
                 'request_meta','acknowledge_meta')]
-        regs+=['emu|crt_tv|canvas|line_payload[0]',STORE+'bank',STORE+'address[0]',STORE+'read_words[0]',STORE+'pair_meta',
+        regs+=['emu|crt_tv|canvas|line_payload[0]',STORE+'bank',STORE+'address[0]',STORE+'read_words[0]',STORE+'pair_meta',STORE+'line_meta',
                STORE+'display_width[0]',STORE+'display_height[0]','emu|crt_tv|canvas|picture_width[0]','emu|crt_tv|canvas|picture_height[0]']
+        regs+=['emu|crt_tv|canvas|'+name for name in ('pair_ack_meta','line_ack_meta','display_meta')]
         for name in ('wr_gray','rd_gray','wr_gray_meta','rd_gray_meta'):
             regs+=[FIFO+name+f'[{i}]' for i in range(11)]
     if missing: regs=[r for r in regs if missing not in r]
@@ -68,7 +71,7 @@ def check(enabled,missing=None):
     t.eval('array set ::quartus {nameofexecutable quartus_sta}')
     try: t.eval((ROOT/'MacLC.sdc').read_text())
     except tkinter.TclError as error:
-        if missing and ('Gray synchronizer heads missing' in str(error) or 'Gray endpoints missing' in str(error) or 'held mailbox endpoint missing' in str(error) or 'Ethernet CDC payload endpoints missing' in str(error)):
+        if missing and ('Gray synchronizer heads missing' in str(error) or 'TV525 registers missing' in str(error) or 'Ethernet CDC payload endpoints missing' in str(error)):
             print('PASS missing endpoint rejected:',missing)
             return
         raise
@@ -84,9 +87,10 @@ def check(enabled,missing=None):
         assert t.eval('set tv_memory_clocks')==MEMORY
         tv_other=items(t.eval('set tv_other_clocks'))
         assert SDRAM in tv_other and MEMORY not in tv_other and TV not in tv_other
-        for source,dest in [(FIFO+'wr_gray[0]',FIFO+'wr_gray_meta[0]'),(FIFO+'rd_gray[0]',FIFO+'rd_gray_meta[0]')]:
-            assert any(c=='set_max_delay' and a[0]=='12.0' and source in items(a[2]) and dest in items(a[4]) for c,a in calls)
-            assert any(c=='set_max_skew' and a[0]=='8.0' and source in items(a[2]) and dest in items(a[4]) for c,a in calls)
+        for source,dest,delay,skew in [(FIFO+'wr_gray[0]',FIFO+'wr_gray_meta[0]','13.600','8.500'),
+                                       (FIFO+'rd_gray[0]',FIFO+'rd_gray_meta[0]','12.308','7.692')]:
+            assert any(c=='set_max_delay' and a[0]==delay and source in items(a[2]) and dest in items(a[4]) for c,a in calls)
+            assert any(c=='set_max_skew' and a[0]==skew and source in items(a[2]) and dest in items(a[4]) for c,a in calls)
             for command,args in calls:
                 if command=='set_false_path' and '-hold' not in args and '-from' in args and '-to' in args:
                     assert not (source in items(args[args.index('-from')+1]) or dest in items(args[args.index('-to')+1])),args
