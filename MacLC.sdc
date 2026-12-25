@@ -327,7 +327,10 @@ if {[get_collection_size [get_registers -nowarn {*crt_tv|*}]] != 0} {
         if {[get_collection_size $gray] == 0 || [get_collection_size $meta] == 0} {
             error "TV capture FIFO Gray endpoints missing"
         }
-        set_max_delay 8.0 -from $gray -to $meta
+        # One bit changes per step, so the pointer is safe while its bits land
+        # within one source clock: 15.4 ns for rd, 17 ns or more for wr. The
+        # delay limit was 8.0 and a TV525 fit missed it by 0.044 ns (2026-12-25).
+        set_max_delay 12.0 -from $gray -to $meta
         set_max_skew 8.0 -from $gray -to $meta
         # A loose minimum preserves Quartus 17 skew analysis on async heads.
         set_min_delay -100.0 -from $gray -to $meta
