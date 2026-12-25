@@ -277,6 +277,38 @@ set SDRAM_OUT [get_ports {SDRAM_A[*] SDRAM_BA[*] SDRAM_DQ[*] SDRAM_DQMH SDRAM_DQ
 set_output_delay -clock sdram_clk -max  2.0 $SDRAM_OUT
 set_output_delay -clock sdram_clk -min -0.8 $SDRAM_OUT
 
+# ----------------------------------------------------------------------------
+# SDRAM write data, clk_sys -> clk_mem: no hold check (2026-12-24).
+# ----------------------------------------------------------------------------
+# clk_sys and clk_mem leave the PLL on separate global networks, so every path
+# that launches and captures on the same edge needs about 2 ns of routing
+# added for hold. The write data into sdram|din_q is the largest group of
+# them, 16 bits from each of three sources, and some fits had no room for it:
+# LC II seed 4 -0.419 ns, TV525 seed 4 -0.241 and seed 7 -0.560.
+#
+# The check protects nothing here, because the data does not move on the edge
+# that loads it. Each source is set no later than its request and is held
+# until the controller has answered, at least one clk_mem after the load:
+#   sdram_din_q    the CPU holds its data until after AS rises
+#   sdram_dldin_q  floppy_sd.v and the ROM loader wait for dl_ack
+#   m_din          eth_port_arb loads it one clk_sys before m_req
+# SDRAM_CHECK_DIN in rtl/sdram.v tests this in simulation. Run it after any
+# change to a write source. Setup is still checked. CPU addresses, byte enables
+# and requests keep both checks: the floppy window is muxed into them, so they
+# do change under a waiting request.
+set sdram_write_load [get_registers -nowarn {*sdram|din_q[*]*}]
+foreach source_pattern {
+    {*emu|sdram_din_q[*]*} {*emu|sdram_dldin_q[*]*} {*eth_port_arb_i|m_din[*]*}
+} {
+    set source [get_registers -nowarn $source_pattern]
+    if {[get_collection_size $source] != 0 && [get_collection_size $sdram_write_load] != 0} {
+        set_false_path -hold -from $source -to $sdram_write_load
+    } else {
+        # Safe: the paths are then checked for hold as before.
+        post_message -type warning "SDRAM write data hold exception found no registers for $source_pattern"
+    }
+}
+
 # Independent TV raster. Keep memory crossings timed to their CDC budgets.
 set tv525_clocks [get_clocks -nowarn {*tv525_pll|*|divclk}]
 if {[get_collection_size [get_registers -nowarn {*crt_tv|*}]] != 0} {

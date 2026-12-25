@@ -11,17 +11,22 @@ TV='emu|tv525_pll|pll_inst|divclk'
 HDMI='pll_hdmi|pll_hdmi_inst|altera_pll_i|divclk'
 FIFO='emu|crt_tv|canvas|capture_fifo|'
 STORE='emu|crt_tv|canvas|store|'
+WRITE_SOURCES=['emu:emu|sdram_din_q[0]','emu:emu|sdram_dldin_q[0]','emu:emu|eth_port_arb:eth_port_arb_i|m_din[0]']
+WRITE_OTHERS=['emu:emu|sdram_addr_q[0]','emu:emu|sdram_ds_q[0]','emu:emu|sdram_we_q','emu:emu|sdram:sdram|col_q[0]']
+WRITE_LOAD='emu:emu|sdram:sdram|din_q[0]'
 
 def check(enabled,missing=None):
     t=tkinter.Tcl()
     clocks=[NATIVE,MEMORY,SDRAM,HDMI,'sysmem|h2f_user0_clk']
     regs=['emu|v8_video|rgb[0]','cpu|data[0]']
+    regs+=WRITE_SOURCES+WRITE_OTHERS+[WRITE_LOAD]
     if enabled:
         clocks.append(TV)
         regs+=['emu|pds_bridge|'+name for name in ('command_payload[0]','response_payload[0]',
                 'source_readdata[0]','reading','address[0]','writedata[0]','byteenable[0]',
                 'request_meta','acknowledge_meta')]
-        regs+=['emu|crt_tv|canvas|line_payload[0]',STORE+'bank',STORE+'address[0]',STORE+'read_words[0]',STORE+'pair_meta']
+        regs+=['emu|crt_tv|canvas|line_payload[0]',STORE+'bank',STORE+'address[0]',STORE+'read_words[0]',STORE+'pair_meta',
+               STORE+'display_width[0]',STORE+'display_height[0]','emu|crt_tv|canvas|picture_width[0]','emu|crt_tv|canvas|picture_height[0]']
         for name in ('wr_gray','rd_gray','wr_gray_meta','rd_gray_meta'):
             regs+=[FIFO+name+f'[{i}]' for i in range(11)]
     if missing: regs=[r for r in regs if missing not in r]
@@ -58,15 +63,23 @@ def check(enabled,missing=None):
     t.createcommand('collection_ids',collection_ids)
     t.eval('proc foreach_in_collection {var collection body} {uplevel 1 [list foreach $var [collection_ids $collection] $body]}')
     for command in ('set_false_path','set_clock_groups','set_max_delay','set_min_delay','set_max_skew',
-                    'set_multicycle_path','create_generated_clock','set_input_delay','set_output_delay'):
+                    'set_multicycle_path','create_generated_clock','set_input_delay','set_output_delay','post_message'):
         t.createcommand(command,lambda *args,command=command:calls.append((command,args)) or '')
+    t.eval('array set ::quartus {nameofexecutable quartus_sta}')
     try: t.eval((ROOT/'MacLC.sdc').read_text())
     except tkinter.TclError as error:
-        if missing and ('Gray synchronizer heads missing' in str(error) or 'Gray endpoints missing' in str(error) or 'held-line mailbox endpoint missing' in str(error) or 'Ethernet CDC payload endpoints missing' in str(error)):
+        if missing and ('Gray synchronizer heads missing' in str(error) or 'Gray endpoints missing' in str(error) or 'held mailbox endpoint missing' in str(error) or 'Ethernet CDC payload endpoints missing' in str(error)):
             print('PASS missing endpoint rejected:',missing)
             return
         raise
     assert not missing,'Missing endpoint accepted'
+    # Hold is dropped for the three write data sources, into din_q only.
+    exempt=[(items(a[a.index('-from')+1]),items(a[a.index('-to')+1])) for c,a in calls
+            if c=='set_false_path' and '-hold' in a and WRITE_LOAD in items(a[a.index('-to')+1])]
+    assert sorted(exempt)==sorted(([s],[WRITE_LOAD]) for s in WRITE_SOURCES),exempt
+    assert not any(c=='set_false_path' and '-hold' not in a and '-to' in a and WRITE_LOAD in items(a[a.index('-to')+1])
+                   and '-from' in a and set(WRITE_SOURCES)&set(items(a[a.index('-from')+1])) for c,a in calls)
+    assert not any(c=='post_message' and 'write data' in ' '.join(a) for c,a in calls)
     if enabled:
         assert t.eval('set tv_memory_clocks')==MEMORY
         tv_other=items(t.eval('set tv_other_clocks'))
@@ -83,6 +96,6 @@ def check(enabled,missing=None):
 check(False)
 check(True)
 check(True,'rd_gray_meta[')
-check(True,STORE+'bank')
+check(True,'display_width[')
 
 check(True,"command_payload[")
