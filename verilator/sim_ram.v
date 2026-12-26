@@ -58,7 +58,7 @@ module sim_ram
 // 16MB of RAM (8M words of 16 bits)
 // Address bits [22:0] used, giving 8MW = 16MB
 // SDRAM layout: motherboard $000000, SIMM $100000, ROM $500000, VRAM $580000, floppies $600000+
-reg [15:0] mem [0:8388607];  // 8M words = 16MB
+reg [15:0] mem [0:16777215];  // 16M words = 32MB
 
 // Debug counters
 integer wr_count = 0;
@@ -73,23 +73,26 @@ always @(posedge clk) begin
 	// !flp_win: with the Phase-C un-slotted _ramWE a pending CPU write's
 	// `we` can be high during a floppy fetch window while `addr` is the
 	// FLOPPY image address — committing then would corrupt the disk image.
+	// !flp_guard: `addr` is registered and flp_win is not, so for one clk
+	// after a window `addr` is still the floppy address. flp_guard is
+	// registered with it.
 	// (The FPGA controller is safe by construction: flp accesses force
 	// we_latch=0 and CPU starts are blocked during windows.)
-	if (we && |ds && !flp_win) begin
-		if (ds[1]) mem[addr[22:0]][15:8] <= din[15:8];
-		if (ds[0]) mem[addr[22:0]][7:0]  <= din[7:0];
+	if (we && |ds && !flp_win && !flp_guard) begin
+		if (ds[1]) mem[addr[23:0]][15:8] <= din[15:8];
+		if (ds[0]) mem[addr[23:0]][7:0]  <= din[7:0];
 		wr_count <= wr_count + 1;
 		`ifdef VERBOSE_TRACE
 		// Log first 10 writes and every 50000th after that
 		if (wr_count < 10 || wr_count % 50000 == 0)
 			$display("[F%0d] sim_ram WR[%0d]: addr=%h din=%h ds=%b",
-				frame_count, wr_count, addr[22:0], din, ds);
+				frame_count, wr_count, addr[23:0], din, ds);
 		`endif
 	end
 
 	// download write — its own request, never touching cpu_done
 	if (dl_req && dl_slot && !dl_ack) begin
-		mem[dl_addr[22:0]] <= dl_din;
+		mem[dl_addr[23:0]] <= dl_din;
 		dl_ack <= 1;
 	end
 	if (!dl_req) dl_ack <= 0;
@@ -97,12 +100,12 @@ always @(posedge clk) begin
 	// ethernet DMA port — its own request/ack, never touching cpu_done
 	if (eth_req && !eth_ack) begin
 		if (eth_we) begin
-			mem[eth_addr[22:0]] <= eth_din;
+			mem[eth_addr[23:0]] <= eth_din;
 			eth_ack <= 1;
 		end else begin
 			eth_req_d <= 1;
 			if (eth_req_d) begin
-				eth_dout <= mem[eth_addr[22:0]];
+				eth_dout <= mem[eth_addr[23:0]];
 				eth_ack  <= 1;
 			end
 		end
@@ -115,7 +118,7 @@ always @(posedge clk) begin
 	// floppy-window read serve (legacy dout path and timing). No oe
 	// qualifier: oe is pure CPU intent now; the window itself IS the
 	// floppy read request (mirrors rtl/sdram.v req_flp).
-	if (flp_win) dout <= mem[flp_addr[22:0]];
+	if (flp_win) dout <= mem[flp_addr[23:0]];
 
 	// demand handshake
 	// NOTE: dl_ack is deliberately NOT cleared here. `reset` is held high for
@@ -138,7 +141,7 @@ always @(posedge clk) begin
 		end else begin
 			req_d <= 1;
 			if (req_d) begin
-				cpu_dout    <= mem[addr[22:0]];
+				cpu_dout    <= mem[addr[23:0]];
 				cpu_done    <= 1;
 				end
 		end
@@ -149,9 +152,9 @@ always @(posedge clk) begin
 	end else begin
 		if (oe && req_d && !cpu_done) begin
 			// Log first 20 ROM reads only
-			if (addr[22:0] >= 23'h500000 && addr[22:0] < 23'h540000 && rom_rd_count < 20) begin
+			if (addr[23:0] >= 24'h500000 && addr[23:0] < 24'h540000 && rom_rd_count < 20) begin
 				$display("[F%0d] sim_ram RD_ROM[%0d]: addr=%h dout=%h",
-					frame_count, rom_rd_count, addr[22:0], mem[addr[22:0]]);
+					frame_count, rom_rd_count, addr[23:0], mem[addr[23:0]]);
 				rom_rd_count <= rom_rd_count + 1;
 			end
 		end
@@ -173,7 +176,7 @@ initial begin
 	// probe-writes-into-ROM-space idiom caught two real Phase-C bugs
 	// (docs/CPU_Perf_Log.md). Boot gate on this path: grey dither desktop
 	// + arrow cursor + centered flashing-? disk icon at frame 450.
-	for (init_i = 0; init_i < 8388608; init_i = init_i + 1)
+	for (init_i = 0; init_i < 16777216; init_i = init_i + 1)
 		mem[init_i] = 16'hFFFF;
 	cpu_dout = 16'h0000;
 	dout     = 16'h0000;

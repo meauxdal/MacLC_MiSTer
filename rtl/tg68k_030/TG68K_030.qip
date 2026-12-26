@@ -1,0 +1,8 @@
+# 68030 for the LC II, from MacIIvi_MiSTer rtl/tg68k at faf0203. The kernel,
+# ALU, package and wrapper are renamed so they can coexist with rtl/tg68k.
+set_global_assignment -name VHDL_FILE [file join $::quartus(qip_path) TG68K030_Pack.vhd ]
+set_global_assignment -name VHDL_FILE [file join $::quartus(qip_path) TG68K030_ALU.vhd ]
+set_global_assignment -name VHDL_FILE [file join $::quartus(qip_path) TG68K_PMMU_030.vhd ]
+set_global_assignment -name VHDL_FILE [file join $::quartus(qip_path) TG68K_Cache_030.vhd ]
+set_global_assignment -name VHDL_FILE [file join $::quartus(qip_path) TG68K030_Kernel.vhd ]
+set_global_assignment -name VERILOG_FILE [file join $::quartus(qip_path) tg68k_030.v ]

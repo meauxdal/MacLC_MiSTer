@@ -42,6 +42,8 @@ imgui.ini
 cpu_trace.log
 ram_debug.log
 verilator/obj_dir
+verilator/obj_cpu030
+verilator/obj_dir_tb_cpu030_mmu
 verilator/*.png
 
 # analysis scratchpad (Track A/C diffs, sim summaries, screenshots)
@@ -63,12 +65,23 @@ verilator/sim_stdout.log
 # python tooling artifacts
 __pycache__/
 *.pyc
+
+# Offline TV canvas simulation build products and reference images
+verilator/obj_dir_tb_tv*/
+verilator/obj_dir_tb_vbuf_gate/
+verilator/out/
+tests/iie/obj_tv525_pipeline*/
+/rbf_archive
 /local
+/refs
 /software
-/tests/iie
 
 # AI agent instructions and settings (kept locally, not in the repo)
 CLAUDE.md
 AGENTS.md
 .claude/
 .codex/
+AGENTS.md
+HANDOFF.md
+/schematics
+*.log

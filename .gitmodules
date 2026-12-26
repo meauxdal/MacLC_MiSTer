@@ -1,0 +1,6 @@
+[submodule "rtl/Apple-IIe-Card"]
+	path = rtl/Apple-IIe-Card
+	url = https://github.com/meauxdal/Apple-IIe-Card.git
+[submodule "rtl/TV525"]
+	path = rtl/TV525
+	url = https://github.com/meauxdal/TV525.git

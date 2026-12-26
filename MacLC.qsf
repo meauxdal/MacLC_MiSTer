@@ -71,11 +71,22 @@ set_global_assignment -name SEED 4
 #set_global_assignment -name VERILOG_MACRO "MISTER_DISABLE_YC=1"
 
 # Disable ALSA audio output to save some resources
-#set_global_assignment -name VERILOG_MACRO "MISTER_DISABLE_ALSA=1"
+set_global_assignment -name VERILOG_MACRO "MISTER_DISABLE_ALSA=1"
 
 
 # Enable the ASC FIFO + sample-output audio path (else asc.sv is a silent stub)
 set_global_assignment -name VERILOG_MACRO "USE_ASC_AUDIO=1"
+
+# Feature gates. Every line commented = the full Mac LC. Uncomment a line to
+# drop that peripheral's logic from the build (dev builds, fit measurements).
+# Keep all of them commented for releases.
+#set_global_assignment -name VERILOG_MACRO "MACLC_NO_CDROM=1"
+#set_global_assignment -name VERILOG_MACRO "MACLC_NO_TOOLBOX=1"
+#set_global_assignment -name VERILOG_MACRO "MACLC_NO_MT32PI=1"
+#set_global_assignment -name VERILOG_MACRO "MACLC_NO_ETHERNET=1"
+#set_global_assignment -name VERILOG_MACRO "MACLC_NO_EXT_FLOPPY=1"
+# 480i TV output (separate feature, off by default).
+#set_global_assignment -name VERILOG_MACRO "MAC_TV525=1"
 
 # DEBUG (JTAG): uncomment to add the In-System Sources & Probes instance in
 # rtl/adb_device.sv. Read live in Tools > In-System Sources and Probes Editor
@@ -111,7 +122,8 @@ set_global_assignment -name VERILOG_MACRO "USE_ASC_AUDIO=1"
 # OFF 2026-08-06 pm: disk-swap mission complete — release configuration.
 # set_global_assignment -name VERILOG_MACRO "USE_DBG_HUD=1"
 
-source sys/sys.tcl
+# sys/sys.tcl with the scaler's DDR3 port held shut through the first reset
+source configs/framework.tcl
 set_global_assignment -name FAMILY "Cyclone V"
 set_global_assignment -name DEVICE 5CSEBA6U23I7
 set_global_assignment -name DEVICE_FILTER_PACKAGE UFBGA
@@ -276,12 +288,8 @@ set_location_assignment PIN_Y24 -to SW[0]
 set_location_assignment PIN_W24 -to SW[1]
 set_location_assignment PIN_W21 -to SW[2]
 set_location_assignment PIN_W20 -to SW[3]
-set_hps_location_assignment HPSINTERFACEPERIPHERALSPIMASTER_X52_Y72_N111 -to spi
-set_hps_location_assignment HPSINTERFACEPERIPHERALUART_X52_Y67_N111 -to uart
-set_hps_location_assignment HPSINTERFACEPERIPHERALI2C_X52_Y60_N111 -to hdmi_i2c
 set_global_assignment -name PRE_FLOW_SCRIPT_FILE "quartus_sh:sys/build_id.tcl"
 set_global_assignment -name CDF_FILE jtag.cdf
-set_global_assignment -name QIP_FILE sys/sys.qip
 source sys/sys_analog.tcl
 set_location_assignment PIN_AF25 -to SDIO_DAT[0]
 set_location_assignment PIN_AF23 -to SDIO_DAT[1]

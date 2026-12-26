@@ -20,6 +20,8 @@ module maclc_v8_video(
 
     input [2:0] video_mode,
     input [3:0] monitor_id,
+    // Apple IIe card display mode (PseudoVIA $01 bit 0, set by IIe Startup on entry): 560x384 at 4bpp. On the 12" RGB monitor the card's 17.234 MHz clock keeps the 12" line rate; the VGA monitor gets the same picture centered in 640x480 timing.
+    input iie_mode,
 
     // Test/diagnostic controls
     input        test_bypass_vram,  // 1 = ignore VRAM, generate synthetic pattern
@@ -36,6 +38,10 @@ module maclc_v8_video(
     output reg de,
     output reg ce_pix,
 
+    output reg native_line_start, native_frame_start,
+    output reg [9:0] native_width,
+    output reg [8:0] native_height,
+
     output [7:0] palette_addr,
     input [23:0] palette_data,
 
@@ -46,7 +52,11 @@ module maclc_v8_video(
     // On-chip framebuffer (BRAM) read port (Phase 2): the scanline prefetch now
     // reads from vram_bram instead of the shared SDRAM slot. Registered read.
     output [17:0] vram_raddr,
-    input  [15:0] vram_rdata
+    input  [15:0] vram_rdata,
+
+    // Packed base of the line the prefetch is reading (vram_raddr minus the
+    // word index). vram_ddr3 keeps that line and the one after it cached.
+    output [17:0] fetch_base
 );
 
 reg [10:0] h_total, h_active, h_sync_start, h_sync_end;
@@ -58,21 +68,25 @@ reg [9:0] v_total, v_active, v_sync_start, v_sync_end;
 // clock) this only adds two cycles of latency.
 reg [2:0] vmode_meta, vmode_v;
 reg [3:0] monid_meta, monid_v;
+reg       iie_meta,   iie_v;
 reg       tbyp_meta,  tbyp_v;
 reg [1:0] tsel_meta,  tsel_v;
 always @(posedge clk_sys) begin
     vmode_meta <= video_mode;       vmode_v <= vmode_meta;
     monid_meta <= monitor_id;       monid_v <= monid_meta;
+    iie_meta   <= iie_mode;         iie_v   <= iie_meta;
     tbyp_meta  <= test_bypass_vram; tbyp_v  <= tbyp_meta;
     tsel_meta  <= test_pattern_sel; tsel_v  <= tsel_meta;
 end
+// IIe mode is 4bpp only; the depth field Startup bumps by one is not a depth there.
+wire [2:0] vmode_eff = iie_v ? 3'd2 : vmode_v;
 
 // Bits per pixel and fetch mask configuration
 reg [4:0] bits_per_pixel; // 1, 2, 4, 8, 16
 reg [3:0] fetch_mask;     // When to fetch new word
 
 always @(*) begin
-    case (vmode_v)
+    case (vmode_eff)
         3'd0: begin bits_per_pixel = 1;  fetch_mask = 4'hF; end // 1bpp: Fetch every 16
         3'd1: begin bits_per_pixel = 2;  fetch_mask = 4'h7; end // 2bpp: Fetch every 8
         3'd2: begin bits_per_pixel = 4;  fetch_mask = 4'h3; end // 4bpp: Fetch every 4
@@ -91,13 +105,23 @@ always @(*) begin
              v_total = 10'd918; v_active = 10'd870;
              v_sync_start = 10'd871; v_sync_end = 10'd877;
         end
-        4'h2: begin // 12" RGB Alternate
+        4'h2: if (iie_v) begin // 12" RGB, IIe 560x384: 17.192 MHz (PLL /41), 702 total keeps the 24.48 kHz line rate
+            h_total = 11'd702; h_active = 11'd560;
+            h_sync_start = 11'd578; h_sync_end = 11'd631;
+            v_total = 10'd407; v_active = 10'd384;
+            v_sync_start = 10'd385; v_sync_end = 10'd388;
+        end else begin // 12" RGB Alternate
             h_total = 11'd640; h_active = 11'd512;
             h_sync_start = 11'd528; h_sync_end = 11'd576;
             v_total = 10'd407; v_active = 10'd384;
             v_sync_start = 10'd385; v_sync_end = 10'd388;
         end
-        default: begin // VGA 640x480 (Monitor ID 6)
+        default: if (iie_v) begin // VGA timing, IIe 560x384 centered (unverified against hardware)
+            h_total = 11'd800; h_active = 11'd560;
+            h_sync_start = 11'd616; h_sync_end = 11'd712;
+            v_total = 10'd525; v_active = 10'd384;
+            v_sync_start = 10'd442; v_sync_end = 10'd444;
+        end else begin // VGA 640x480 (Monitor ID 6)
             h_total = 11'd800; h_active = 11'd640;
             h_sync_start = 11'd656; h_sync_end = 11'd752;
             v_total = 10'd525; v_active = 10'd480;
@@ -250,6 +274,7 @@ reg       fetch_pend;     // a read was issued last cycle (its data is valid now
 reg       fetch_buf_d;    // fetch_buf aligned to the write phase
 
 assign vram_raddr = fetch_packed_base + {8'd0, fetch_idx};
+assign fetch_base = fetch_packed_base;
 
 // SDRAM video path retired in Phase 2 — video reads the on-chip framebuffer.
 
@@ -278,7 +303,6 @@ end
 // --- Display side: read the current line from buffer v_count[0] at
 // the pixel rate. px_in_word counts down the pixels left in the word. ---
 reg [15:0] pixel_shift;
-reg [15:0] video_data;     // current word (for 16bpp direct color)
 reg [8:0]  disp_idx;       // next word to load from the line buffer
 reg [3:0]  px_in_word;     // pixels remaining in the loaded word
 
@@ -310,14 +334,12 @@ always @(posedge clk_sys) begin
         disp_idx    <= 0;
         px_in_word  <= 0;
         pixel_shift <= 16'h0000;
-        video_data  <= 16'h0000;
     end else if (pix_en) begin
         if (hblank_c || vblank_c) begin
             // Prime for the first pixel of the next line.
             disp_idx    <= 0;
             px_in_word  <= 0;
             pixel_shift <= 16'h0000;
-            video_data  <= 16'h0000;
         end else if (px_in_word == 0) begin
             // Load a fresh word (async read of word disp_idx), advance pointer.
             // The word's FIRST pixel is displayed THIS cycle via pix_word; store
@@ -330,7 +352,6 @@ always @(posedge clk_sys) begin
                 5'd8:  pixel_shift <= {disp_word[7:0],  8'b0};
                 default: pixel_shift <= disp_word;
             endcase
-            video_data  <= disp_word;
             disp_idx    <= disp_idx + 1'b1;
             px_in_word  <= px_per_word;
         end else begin
@@ -364,7 +385,7 @@ wire [7:0] pixel_index;
 // 4bpp: 0x0F | (4-bit << 4) → 0x0F, 0x1F, 0x2F, ..., 0xFF
 // 8bpp: direct 0x00-0xFF
 always @(*) begin
-    case (video_mode)
+    case (vmode_eff)
         3'd0: pixel_index_real = {pix_word[15], 7'b1111111};               // 1bpp: 0x7F or 0xFF
         3'd1: pixel_index_real = {pix_word[15:14], 6'b111111};             // 2bpp: 0x3F, 0x7F, 0xBF, 0xFF
         3'd2: pixel_index_real = {pix_word[15:12], 4'b1111};               // 4bpp: 0x0F-0xFF
@@ -394,16 +415,33 @@ assign palette_addr = pixel_index;
 // Pipeline delay: palette RAM read is synchronous (1-cycle latency),
 // so delay de, video_mode, and video_data to align with palette_data output.
 reg        de_d1;
+reg line_d1, frame_d1;
+reg [9:0] width_d1;
+reg [8:0] height_d1;
 reg [2:0]  video_mode_d1;
 reg [15:0] video_data_d1;
 
 always @(posedge clk_sys) begin
     de_d1         <= de_raw;
-    video_mode_d1 <= video_mode;
-    video_data_d1 <= video_data;
+    line_d1       <= !reset && de_raw && h_count == 0;
+    frame_d1      <= !reset && de_raw && h_count == 0 && v_count == 0;
+    // Unsupported 640x870 portrait mode: zero geometry prevents truncation
+    // into a supported capture. Native counters and output remain unchanged.
+    width_d1      <= monid_v == 4'h1 ? 10'd0 : h_active[9:0];
+    height_d1     <= monid_v == 4'h1 ? 9'd0 : v_active[8:0];
+    video_mode_d1 <= vmode_eff;
+    // Match the palette address's h_count pixel. The former video_data
+    // register loaded on this edge, supplying the PREVIOUS word here.
+    // In direct color every pixel loads a word, so that was a one-pixel
+    // horizontal shift hidden by uniform VRAM fixtures.
+    video_data_d1 <= pix_word;
 end
 
 always @(posedge clk_sys) begin
+    native_line_start <= line_d1;
+    native_frame_start <= frame_d1;
+    native_width <= width_d1;
+    native_height <= height_d1;
     de <= de_d1;  // Align DE output with RGB (1-cycle palette latency)
     if (de_d1) begin
         if (video_mode_d1 == 3'd4) begin

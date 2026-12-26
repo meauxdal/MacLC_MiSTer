@@ -97,6 +97,7 @@ module dataController_top(
 	 
 	// mouse:
 	input [24:0] ps2_mouse,
+	input  [2:0] osd_chord,   // OSD key chords, see adb_device
 	
 	// serial:
 	input serialIn, 
@@ -117,10 +118,12 @@ module dataController_top(
 	// misc
 	input [1:0] insertDisk,
 	input [1:0] diskSides,
+	input [1:0] diskTags,
+	input [45:0] diskMoofBytes,
 	input [1:0] mediaSides, // the medium's own sidedness (plan Phase 6B)
 	input [1:0] diskMFM,    // disk is MFM-format (ISM path): {ext,int}
 	input [1:0] writeProtect, // 1 = this drive refuses writes: {ext,int}
-	// committed-sector SDRAM write port (internal drive only)
+	// committed-sector SDRAM write ports: internal, then external drive
 	output [21:0] wrSdAddr,
 	output [15:0] wrSdData,
 	output        wrSdReq,
@@ -130,6 +133,12 @@ module dataController_top(
 	output  [7:0] wrSdBufAddr,
 	output [15:0] wrSdBufData,
 	output        wrSdBufWr,
+	output [21:0] wrSdAddrExt,
+	output [15:0] wrSdDataExt,
+	output        wrSdReqExt,
+	input         wrSdAckExt,
+	output        wrCommitDoneExt,
+	output [21:0] wrCommitAddrExt,
 	input [1:0] diskHD,     // disk is 1.44MB HD (vs 720K DD): {ext,int}
 	output [1:0] diskEject,
 	output [1:0] diskMotor,
@@ -236,6 +245,7 @@ module dataController_top(
 );
 	
 	parameter SCSI_DEVS = 2;
+	parameter EXT_DRIVE = 0;   // 1 fits the second floppy drive
 	
 	// Mac-Plus-style sound DMA removed — ASC handles all audio in the LC core.
 
@@ -346,7 +356,6 @@ module dataController_top(
 	wire [15:0] swimDataOut;
 	wire [7:0] sccDataOut;
 	wire [15:0] scsiDataOut;   // 16-bit: ncr5380 returns word for pseudo-DMA, byte-duplicated otherwise
-	wire mouseX1, mouseX2, mouseY1, mouseY2, mouseButton;
 	
 	// Mac LC interrupt priorities (active low encoding: 111=none, 110=1, 101=2, 011=4, etc.)
 	// Level 1: VIA1
@@ -867,7 +876,9 @@ module dataController_top(
 		.host_line  (~egret_adb_dout),
 		.dev_line   (adb_dev_line),
 		.ps2_key    (ps2_key),
-		.ps2_mouse  (ps2_mouse)
+		.ps2_mouse  (ps2_mouse),
+		.osd_chord  (osd_chord),
+		.capslock   (capslock)
 	);
 `ifdef EGRET_BEHAVIORAL
 	egret_behavioral egret_inst(
@@ -939,95 +950,17 @@ module dataController_top(
 		.dbg_cpu_running    (egret_dbg_running)
 	);
 
-	wire _ADBint;
-	wire ADBST0 = ~via_pb_oe[4] | via_pb_o[4];
-	wire ADBST1 = ~via_pb_oe[5] | via_pb_o[5];
-	wire ADBListen;
-
-	reg kbdclk;
-	reg [7:0] kbdclk_count;  // ADB timing only needs 8 bits
-	reg kbd_transmitting, kbd_wait_receiving, kbd_receiving;
-	reg [2:0] kbd_bitcnt;
-
-	wire cb2_i = kbddata_o;
+`ifdef MACLCII
+	// The LC II ROM reads the turnaround byte, which must be 0.
+	wire cb2_i = 1'b0;
+`else
+	// CB2 is pulled up while the Egret is not driving it.
+	wire cb2_i = 1'b1;
+`endif
 	wire cb2_o, cb2_t;
-	wire kbddat_i = ~cb2_t | cb2_o;
-	reg kbddata_o;
-	reg  [7:0] kbd_to_mac;
-	reg kbd_data_valid;
-
-	// ADB Keyboard transmitter-receiver
-	always @(posedge clk32) begin
-		if (clk8_en_p) begin
-			if ((kbd_transmitting && !kbd_wait_receiving) || kbd_receiving) begin
-				kbdclk_count <= kbdclk_count + 1'd1;
-				if (kbdclk_count == 8'd80) begin  // ADB timing
-					kbdclk <= ~kbdclk;
-					kbdclk_count <= 0;
-					if (kbdclk) begin
-						// shift before the falling edge
-						if (kbd_transmitting) kbd_out_data <= { kbd_out_data[6:0], kbddat_i };
-						if (kbd_receiving) kbddata_o <= kbd_to_mac[7-kbd_bitcnt];
-					end
-				end
-			end else begin
-				kbdclk_count <= 0;
-				kbdclk <= 1;
-			end
-		end
-	end
-
-	// ADB Keyboard control (Mac LC uses ADB exclusively)
-	always @(posedge clk32) begin
-		reg kbdclk_d;
-		reg ADBListenD;
-		if (!_cpuReset) begin
-			kbd_bitcnt <= 0;
-			kbd_transmitting <= 0;
-			kbd_wait_receiving <= 0;
-			kbd_data_valid <= 0;
-			ADBListenD <= 0;
-		end else if (clk8_en_p) begin
-			// ADB data reception
-			if (adb_dout_strobe) begin
-				kbd_to_mac <= adb_dout;
-				kbd_receiving <= 1;
-			end
-
-			kbd_out_strobe <= 0;
-			adb_din_strobe <= 0;
-			kbdclk_d <= kbdclk;
-
-			// ADB transmission start
-			if (!kbd_transmitting && !kbd_receiving) begin
-				ADBListenD <= ADBListen;
-				if (!ADBListenD && ADBListen) begin
-					kbd_transmitting <= 1;
-					kbd_bitcnt <= 0;
-				end
-			end
-
-			// send/receive bits at rising edge of the keyboard clock
-			if (~kbdclk_d & kbdclk) begin
-				kbd_bitcnt <= kbd_bitcnt + 1'd1;
-
-				if (kbd_bitcnt == 3'd7) begin
-					if (kbd_transmitting) begin
-						adb_din_strobe <= 1;
-						adb_din <= kbd_out_data;
-						kbd_transmitting <= 0;
-					end
-					if (kbd_receiving) begin
-						kbd_receiving <= 0;
-						kbd_data_valid <= 0;
-					end
-				end
-			end
-		end
-	end
 
 	// SWIM (IWM + ISM dual-mode floppy controller)
-	swim sw(
+	swim #(.EXT_DRIVE(EXT_DRIVE)) sw(
 		.clk(clk32),
 		.cep(clk8_en_p),
 		.cen(clk8_en_n),
@@ -1053,6 +986,8 @@ module dataController_top(
 		.dataOut(swimDataOut),
 		.insertDisk(insertDisk),
 		.diskSides(diskSides),
+		.diskTags(diskTags),
+		.diskMoofBytes(diskMoofBytes),
 		.mediaSides(mediaSides),
 		.diskMFM(diskMFM),
 		.writeProtect(writeProtect),
@@ -1063,6 +998,10 @@ module dataController_top(
 		.wrSdBufAddr(wrSdBufAddr),
 		.wrSdBufData(wrSdBufData),
 		.wrSdBufWr(wrSdBufWr),
+		.wrSdAddrExt(wrSdAddrExt), .wrSdDataExt(wrSdDataExt),
+		.wrSdReqExt(wrSdReqExt),   .wrSdAckExt(wrSdAckExt),
+		.wrCommitDoneExt(wrCommitDoneExt),
+		.wrCommitAddrExt(wrCommitAddrExt),
 		.diskHD(diskHD),
 		.diskEject(diskEject),
 		.diskMotor(diskMotor),
@@ -1121,58 +1060,6 @@ module dataController_top(
 		.cts(serialCTS),
 		.rts(serialRTS)
 		);
-				
-	
-	// Mouse
-	ps2_mouse mouse(
-		.clk(clk32),
-		.ce(clk8_en_p),
-		.reset(~_cpuReset),
-		.ps2_mouse(ps2_mouse),
-		.x1(mouseX1),
-		.y1(mouseY1),
-		.x2(mouseX2),
-		.y2(mouseY2),
-		.button(mouseButton));
 
-	wire [7:0] kbd_in_data;
-	wire kbd_in_strobe;
-	reg  [7:0] kbd_out_data;
-	reg  kbd_out_strobe;
-
-	// Keyboard
-	ps2_kbd kbd(
-		.clk(clk32),
-		.ce(clk8_en_p),
-		.reset(~_cpuReset),
-		.ps2_key(ps2_key),
-		.data_out(kbd_out_data),              // data from mac
-		.strobe_out(kbd_out_strobe),
-		.data_in(kbd_in_data),         // data to mac
-		.strobe_in(kbd_in_strobe),
-		.capslock(capslock)
-		);
-		
-	reg  [7:0] adb_din;
-	reg        adb_din_strobe;
-	wire [7:0] adb_dout;
-	wire       adb_dout_strobe;
-
-	adb adb(
-		.clk(clk32),
-		.clk_en(clk8_en_p),
-		.reset(~_cpuReset),
-		.st({ADBST1, ADBST0}),
-		._int(_ADBint),
-		.viaBusy(kbd_transmitting || kbd_receiving),
-		.listen(ADBListen),
-		.adb_din(adb_din),
-		.adb_din_strobe(adb_din_strobe),
-		.adb_dout(adb_dout),
-		.adb_dout_strobe(adb_dout_strobe),
-
-		.ps2_mouse(ps2_mouse),
-		.ps2_key(ps2_key)
-	);
 
 endmodule

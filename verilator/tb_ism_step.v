@@ -62,7 +62,7 @@ module tb_ism_step;
 		.selectSWIM(selectSWIM), ._cpuRW(_cpuRW), ._cpuUDS(_cpuUDS),
 		.dataIn(dataIn), .cpuAddrRegHi(cpuAddrRegHi),
 		.SEL(SEL), .driveSel(driveSel), .dataOut(dataOut),
-		.insertDisk(2'b01), .diskEject(), .diskSides(2'b01), .mediaSides(2'b11),
+		.insertDisk(2'b01), .diskEject(), .diskSides(2'b01), .diskTags(2'b00), .diskMoofBytes(46'd0), .mediaSides(2'b11),
 		.diskMFM(2'b01), .diskHD(2'b01),
 		.diskMotor(), .diskAct(),
 		.dskReadAddrInt(dskReadAddrInt), .dskReadAckInt(dskReadAckInt),
@@ -209,26 +209,41 @@ module tb_ism_step;
 		end else
 			$display("  OK: seeks land with the motor off (drive-select gating)");
 
-		// ---- Phase 6: the REAL driver's drive-select code (2'b10) ----
-		// Hardware HUD row 9 shows the Sony driver programs drvsel = 2'b10 for
-		// the LC's one internal drive. The old 01=INT/10=EXT decode routed that
-		// to the absent external drive: internal _enable never asserted (5
-		// well-formed STEPs rejected) and the byte/sense mux fed off a drive
-		// with no disk (underrun, ovr=0, byte_cnt frozen). The LC has no
-		// external drive, so any non-zero code must select the internal one.
+		// ---- Phase 6: drive 2's select code (2'b10) ----
+		// The ROM's driver sets $82 for drive 1 and $84 for drive 2
+		// ($A6ED42). Drive 2 is absent: its steps must not reach drive 1 and
+		// the sense line must float high.
 		swim_wr(4'h6, 8'h06);            // Mode CLEAR bits 2:1 (deselect)
 		swim_wr(4'h7, 8'h04);            // Mode SET drvsel = 2'b10
 		swim_wr(4'h7, 8'h80);            // motor on
 		repeat (200) @(posedge clk);
 		t_before = dbg_track; s_before = dbg_step_cnt;
 		for (i = 0; i < 4; i = i + 1) ism_step(4'hF);
-		$display("ISM  drvsel=10 (real driver): track %0d -> %0d   step_cnt %0d -> %0d",
+		$display("ISM  drvsel=10 (drive 2): track %0d -> %0d   step_cnt %0d -> %0d",
 		         t_before, dbg_track, s_before, dbg_step_cnt);
-		if (dbg_track == t_before) begin
-			$display("  ** drvsel=10 STEP DROPPED — the LC's internal drive is not selected");
+		if (dbg_track != t_before) begin
+			$display("  ** drvsel=10 STEPPED DRIVE 1");
 			fails = fails + 1;
 		end else
-			$display("  OK: drvsel=10 reaches the internal drive");
+			$display("  OK: drvsel=10 leaves drive 1 alone");
+		// Sense 8 (NoDiskInPl): drive 1 holds a disk and reads 0.
+		SEL = 1;
+		swim_wr(4'h4, 8'hF0);
+		swim_rd(4'h7, dummy);
+		if (dummy[3] !== 1'b1) begin
+			$display("  ** drvsel=10 SENSES DRIVE 1'S DISK");
+			fails = fails + 1;
+		end else
+			$display("  OK: drvsel=10 senses no disk");
+		swim_wr(4'h6, 8'h04);
+		swim_wr(4'h7, 8'h82);
+		swim_rd(4'h7, dummy);
+		if (dummy[3] !== 1'b0) begin
+			$display("  ** drvsel=01 DOES NOT SENSE DRIVE 1'S DISK");
+			fails = fails + 1;
+		end else
+			$display("  OK: drvsel=01 senses drive 1's disk");
+		SEL = 0;
 
 		// ---- Phase 7: explicit deselect (00) must still be honoured ----
 		swim_wr(4'h6, 8'h06);            // Mode CLEAR bits 2:1 -> no drive

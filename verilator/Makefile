@@ -59,16 +59,35 @@ V_OPT =  --x-assign fast --x-initial fast --noassert
 #CC_OPT = -O
 CC_OPT =
 
+# make MACLCII=1 builds the LC II. Add TG68K=1 for its first 68030, which has
+# to be converted first, from WSL:
+#   rtl/tg68k_030/convert_to_verilog.sh verilator/obj_cpu030
+CPU030 ?= obj_cpu030
+TG68K030_SRC = $(CPU030)/TG68K030_Kernel.v $(CPU030)/TG68K_Cache_030.v $(RTL)/tg68k_030/tg68k_030.v
+MC68030_SRC = $(addprefix $(RTL)/cpu/mc68030/mc68030_,pkg.sv ucode_rom.sv pipe_au.sv regfile.sv eu.sv pmmu.sv cache_biu.sv top.sv) $(RTL)/cpu/mc68030_lcii.sv
+ifdef MACLCII
+V_DEFINE += +define+MACLCII=1 -CFLAGS -DMACLCII
+ifdef TG68K
+V_DEFINE += +define+MACLCII_TG68K=1
+CPU_SRC = $(TG68K030_SRC)
+else
+CPU_SRC = $(MC68030_SRC)
+endif
+else
+CPU_SRC = \
+	$(RTL)/tg68k/TG68K_ALU.v \
+	$(RTL)/tg68k/TG68K_Pack.sv \
+	$(RTL)/tg68k/TG68KdotC_Kernel.v \
+	$(RTL)/tg68k/tg68k.v
+endif
+
 # MacLC RTL source files
 V_SRC = \
 	sim.v \
 	sim_ram.v \
 	sim_ddr3.v \
 	$(RTL)/pds/pds_enet.sv \
-	$(RTL)/tg68k/TG68K_ALU.v \
-	$(RTL)/tg68k/TG68K_Pack.sv \
-	$(RTL)/tg68k/TG68KdotC_Kernel.v \
-	$(RTL)/tg68k/tg68k.v \
+	$(CPU_SRC) \
 	$(RTL)/addrController_top.v \
 	$(RTL)/addrDecoder.v \
 	$(RTL)/dataController_top.sv \
@@ -78,15 +97,17 @@ V_SRC = \
 	$(RTL)/ariel_ramdac.sv \
 	$(RTL)/pseudovia.sv \
 	$(RTL)/via6522.sv \
-	$(RTL)/adb.sv \
 	$(RTL)/adb_device.sv \
 	$(RTL)/asc.sv \
 	$(RTL)/v8_clocks.sv \
-	$(RTL)/ps2_kbd.sv \
-	$(RTL)/ps2_mouse.v \
 	$(RTL)/swim.v \
 	$(RTL)/floppy.v \
+	$(RTL)/floppy_moof.v \
 	$(RTL)/floppy_track_encoder.v \
+	$(RTL)/floppy_track_decoder.v \
+	$(RTL)/floppy_sd.v \
+	$(RTL)/mfm_write_decoder.v \
+	$(RTL)/dc42_header.v \
 	$(RTL)/mfm_track_encoder.v \
 	$(RTL)/scsi.v \
 	$(RTL)/cd_audio.sv \
@@ -122,3 +143,63 @@ fast:
 
 clean:
 	rm -f obj_dir/*
+
+# The LC II's 68030 through the ROM's MMU turn-on. MMU_ROM is a boot ROM image
+# that enters the ROM's routine at $A416A8 with its page tables in place.
+# TG68K=1 runs the first 68030 instead.
+.PHONY: tb_cpu030_mmu
+tb_cpu030_mmu:
+	mkdir -p obj_dir_tb_cpu030_mmu
+	xxd -p -c2 $(MMU_ROM) > obj_dir_tb_cpu030_mmu/rom.hex
+	$V --binary --timing -j 0 -O1 --output-split 20000 -Wno-fatal -Wno-lint -Wno-style -Wno-TIMESCALEMOD -Wno-MULTIDRIVEN -Wno-UNOPTFLAT --top-module tb_cpu030_mmu --Mdir ./obj_dir_tb_cpu030_mmu $(if $(TG68K),+define+MACLCII_TG68K=1 $(TG68K030_SRC),$(MC68030_SRC)) tb_cpu030_mmu.v
+	./obj_dir_tb_cpu030_mmu/Vtb_cpu030_mmu +ROM=obj_dir_tb_cpu030_mmu/rom.hex +CLKS=4000 +STOP=00a0010e | grep -E "PASS|FAIL|END"
+
+# Independent 27 MHz raster/pattern verification; no FPGA build or hardware.
+TV525_RTL = $(RTL)/TV525/rtl/tv525_video.sv $(RTL)/TV525/rtl/tv525_timing.sv
+TV_FRAME_RTL = $(RTL)/TV525/rtl/tv_buffered_canvas.sv $(RTL)/TV525/rtl/tv_frame_store.sv $(RTL)/TV525/rtl/tv_video_capture.sv $(RTL)/TV525/rtl/tv_capture_fifo.sv $(RTL)/tv_ddr_arbiter.sv $(RTL)/TV525/rtl/tv_deflicker.sv $(RTL)/TV525/rtl/tv_ddram_bridge.sv
+TV_FRAME_FILTER ?= -1
+.PHONY: tb_tv_deflicker
+tb_tv_deflicker:
+	$V --cc --exe --build -j 4 --Wall -Wno-PINCONNECTEMPTY --top-module tv_deflicker_capture --Mdir ./obj_dir_tb_tv_deflicker -o tb_tv_deflicker -CFLAGS "-std=c++17 -O2" tv_deflicker_capture.sv $(RTL)/TV525/rtl/tv_deflicker.sv $(RTL)/TV525/rtl/tv_video_capture.sv tb_tv_deflicker.cpp
+	./obj_dir_tb_tv_deflicker/tb_tv_deflicker
+.PHONY: tb_tv_frame
+tb_tv_frame:
+	$V --lint-only --Wall -Wno-PINCONNECTEMPTY -GFILTER_MODE=$(TV_FRAME_FILTER) --top-module tv_frame_pipeline tv_frame_pipeline.sv $(TV525_RTL) $(TV_FRAME_RTL)
+	$V --cc --exe --build -j 4 --Wall -Wno-PINCONNECTEMPTY -GFILTER_MODE=$(TV_FRAME_FILTER) --top-module tv_frame_pipeline --Mdir ./obj_dir_tb_tv_frame -o tb_tv_frame -CFLAGS "-std=c++17 -O2 -DTV_FRAME_FILTER=$(TV_FRAME_FILTER)" tv_frame_pipeline.sv $(TV525_RTL) $(TV_FRAME_RTL) tb_tv_frame.cpp
+	./obj_dir_tb_tv_frame/tb_tv_frame
+.PHONY: tb_tv_ddr_arbiter
+tb_tv_ddr_arbiter:
+	$V --cc --exe --build -j 4 --Wall --top-module tv_ddr_arbiter --Mdir ./obj_dir_tb_tv_ddr_arbiter -o tb_tv_ddr_arbiter -CFLAGS "-std=c++17 -O2" $(RTL)/tv_ddr_arbiter.sv tb_tv_ddr_arbiter.cpp
+	./obj_dir_tb_tv_ddr_arbiter/tb_tv_ddr_arbiter
+.PHONY: tb_tv_frame_owner
+tb_tv_frame_owner:
+	$V --binary --timing -j 4 --Wall -Wno-PINCONNECTEMPTY -Wno-BLKSEQ --top-module tb_tv_frame_owner --Mdir ./obj_dir_tb_tv_frame_owner -o tb_tv_frame_owner tb_tv_frame_owner.sv $(RTL)/TV525/rtl/tv_frame_store.sv
+	./obj_dir_tb_tv_frame_owner/tb_tv_frame_owner
+
+
+
+.PHONY: tb_tv_v8
+tb_tv_v8:
+	$V --cc --exe --build -j 4 -Wno-fatal --top-module tv_v8_pipeline --Mdir ./obj_dir_tb_tv_v8 -o tb_tv_v8 -CFLAGS "-std=c++17 -O2" tv_v8_pipeline.sv tv_frame_pipeline.sv $(TV525_RTL) $(TV_FRAME_RTL) $(RTL)/maclc_v8_video.sv $(RTL)/vram_bram.sv $(RTL)/ariel_ramdac.sv tb_tv_v8.cpp
+	./obj_dir_tb_tv_v8/tb_tv_v8 $(TV_V8_ARGS)
+
+.PHONY: tb_tv_ddram
+tb_tv_ddram:
+	$V --cc --exe --build -j 4 --Wall -Wno-PINCONNECTEMPTY --top-module tv_ddram_pipeline --Mdir ./obj_dir_tb_tv_ddram -o tb_tv_ddram -CFLAGS "-std=c++17 -O2" tv_ddram_pipeline.sv $(RTL)/TV525/rtl/tv_ddram_bridge.sv $(RTL)/tv_ddr_arbiter.sv tb_tv_ddram.cpp
+	./obj_dir_tb_tv_ddram/tb_tv_ddram
+
+.PHONY: tb_tv525_video
+tb_tv525_video:
+	$V --cc --exe --build -j 4 --Wall -Wno-PINCONNECTEMPTY --top-module tv525_video --Mdir ./obj_dir_tb_tv525_video -o tb_tv525_video -CFLAGS "-std=c++17 -O2" $(RTL)/TV525/rtl/tv525_video.sv $(RTL)/TV525/rtl/tv525_timing.sv $(RTL)/TV525/rtl/tv_buffered_canvas.sv $(RTL)/TV525/rtl/tv_frame_store.sv $(RTL)/TV525/rtl/tv_video_capture.sv $(RTL)/TV525/rtl/tv_capture_fifo.sv tb_tv525_video.cpp
+	./obj_dir_tb_tv525_video/tb_tv525_video
+
+.PHONY: tb_tv_ddram_cdc
+tb_tv_ddram_cdc:
+	$V --cc --exe --build -j 4 --Wall --top-module tv_ddram_cdc --Mdir ./obj_dir_tb_tv_ddram_cdc -o tb_tv_ddram_cdc -CFLAGS "-std=c++17 -O2" $(RTL)/tv_ddram_cdc.sv tb_tv_ddram_cdc.cpp
+	./obj_dir_tb_tv_ddram_cdc/tb_tv_ddram_cdc
+
+# DDR3 framebuffer: real V8 scanout + tv_ddr_arbiter + random-latency DDR3.
+.PHONY: tb_vram_ddr3
+tb_vram_ddr3:
+	$V --binary --timing -j 4 -Wno-fatal -Wno-WIDTH -Wno-PINMISSING --top-module tb_vram_ddr3 --Mdir ./obj_dir_tb_vram_ddr3 -o tb_vram_ddr3 -CFLAGS "-O2" tb_vram_ddr3.sv $(RTL)/vram_ddr3.sv $(RTL)/maclc_v8_video.sv $(RTL)/tv_ddr_arbiter.sv
+	./obj_dir_tb_vram_ddr3/tb_vram_ddr3

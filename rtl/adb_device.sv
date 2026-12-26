@@ -26,10 +26,12 @@ module adb_device(
 	input  wire        host_line,  // = ~adb_data_out from the Egret (1 = idle/high)
 	output reg         dev_line,   // open-collector: 1 = released, 0 = pull low
 	input  wire [10:0] ps2_key,
-	input  wire [24:0] ps2_mouse
+	input  wire [24:0] ps2_mouse,
+	// OSD key chords, one rising edge each:
+	// [0] Control-Reset  [1] Control-Command-Reset  [2] Control-Command-Esc
+	input  wire  [2:0] osd_chord,
+	output reg         capslock    // caps-lock toggle state, drives the LED
 );
-
-	reg capslock;   // tracked for caps-lock toggle handling (internal)
 
 	// ---- line cell timing (clk32 cycles) ----
 	localparam [17:0] T_ATTN  = 18'd3000;  // line low longer than this = attention
@@ -54,9 +56,15 @@ module adb_device(
 	wire       kbdFifoEmpty = (kbdFifoRd == kbdFifoWr);
 
 	// ---- mouse state ----
-	reg  [6:0] mouseX, mouseY;
-	reg        mouseButton;
-	reg        mouse_evt;       // movement/button event pending
+	// Host packets outpace ADB polls, so motion and button changes queue here.
+	// Y is in ADB sense (down positive).
+	reg signed [11:0] mouseX, mouseY;
+	reg        mouseButton;     // latest host button
+	reg        btn_sent;        // button last reported to the Mac
+	reg  [2:0] btn_queue;       // unreported button changes
+	reg        mouse_take;      // a reply holding resp0/resp1 leaves the queue
+	wire       mouse_evt = mouseX != 0 || mouseY != 0 || btn_queue != 0;
+	wire       btn_next  = btn_sent ^ (btn_queue != 0);
 	reg        mouse_init;      // report the idle state once after reset/enumeration
 
 	// ---- PS2 keyboard synchronizer + scan-code decode ----
@@ -64,6 +72,30 @@ module adb_device(
 	reg  [9:0] keyRaw_s1, keyRaw_s2;
 	reg  [7:0] keyData;
 	reg        key_pending;
+	reg        capslock_held;
+
+	// ---- OSD chord injection ----
+	// Reset is the ADB power key, code $7F. The scan-code table uses $7F for
+	// "no key" and drops it, so only this path can queue it.
+	localparam [6:0] ADB_ESC = 7'h35, ADB_CTRL = 7'h36, ADB_CMD = 7'h37, ADB_POWER = 7'h7F;
+	localparam [19:0] T_CHORD = 20'd640000;  // 20 ms between chord steps
+	reg  [2:0] osd_s1, osd_s2, osd_d;
+	reg        chord_busy, chord_cmd, chord_esc;
+	reg  [2:0] chord_step;
+	reg [19:0] chord_timer;
+	reg  [7:0] chord_code;
+	reg        chord_skip;
+	always @(*) begin
+		chord_skip = 1'b0;
+		case (chord_step)
+			3'd0:    chord_code = {1'b0, ADB_CTRL};
+			3'd1:    begin chord_code = {1'b0, ADB_CMD}; chord_skip = !chord_cmd; end
+			3'd2:    chord_code = {1'b0, chord_esc ? ADB_ESC : ADB_POWER};
+			3'd3:    chord_code = {1'b1, chord_esc ? ADB_ESC : ADB_POWER};
+			3'd4:    begin chord_code = {1'b1, ADB_CMD}; chord_skip = !chord_cmd; end
+			default: chord_code = {1'b1, ADB_CTRL};
+		endcase
+	end
 	wire       key_edge   = (kstb_s3 != kstb_d);
 	wire [8:0] key_sc     = keyRaw_s2[8:0];
 	wire       press      = keyRaw_s2[9];
@@ -74,6 +106,15 @@ module adb_device(
 	reg  [8:0] mX_s1, mX_s2, mY_s1, mY_s2;
 	reg        mBtn_s1, mBtn_s2;
 	wire       mouse_edge = (mstb_s3 != mstb_d);
+
+	// one ADB report carries -64..63 per axis
+	function [6:0] clamp7(input signed [11:0] v);
+		clamp7 = (v > 12'sd63) ? 7'h3F : (v < -12'sd64) ? 7'h40 : v[6:0];
+	endfunction
+	// saturate so a Mac that stops polling cannot wrap the queue
+	function signed [11:0] sat12(input signed [13:0] v);
+		sat12 = (v > 14'sd2047) ? 12'sd2047 : (v < -14'sd2047) ? -12'sd2047 : v[11:0];
+	endfunction
 
 	// ---- line edge detection ----
 	reg        hl_d;
@@ -116,6 +157,29 @@ module adb_device(
 	wire srq_want = (mouse_evt    && cmd_addr != mouse_addr) ||
 	                (!kbdFifoEmpty && cmd_addr != kbd_addr);
 
+	// ---- mouse queue ----
+	wire signed [13:0] add_x  = mouse_edge ? $signed(mX_s2) : 14'sd0;
+	wire signed [13:0] add_y  = mouse_edge ? -$signed(mY_s2) : 14'sd0;
+	wire signed [13:0] take_x = mouse_take ? $signed(resp1[6:0]) : 14'sd0;
+	wire signed [13:0] take_y = mouse_take ? $signed(resp0[6:0]) : 14'sd0;
+	wire btn_change = mouse_edge && mBtn_s2 != mouseButton;
+	wire btn_done   = mouse_take && btn_queue != 0;
+	always @(posedge clk) begin
+		if (reset) begin
+			mouseX <= 0; mouseY <= 0; mouseButton <= 0; btn_sent <= 0; btn_queue <= 0;
+		end else begin
+			mouseX <= sat12(mouseX + add_x - take_x);
+			mouseY <= sat12(mouseY + add_y - take_y);
+			if (mouse_edge) mouseButton <= mBtn_s2;
+			if (mouse_take) btn_sent <= ~resp0[7];
+			// a full queue drops a press/release pair, keeping the final state
+			if (btn_change && !btn_done)
+				btn_queue <= (btn_queue == 3'd7) ? 3'd6 : btn_queue + 3'd1;
+			else if (btn_done && !btn_change)
+				btn_queue <= btn_queue - 3'd1;
+		end
+	end
+
 	always @(posedge clk) begin
 		if (reset) begin
 			hl_d <= 1'b1; dur <= 0; st <= S_IDLE; dev_line <= 1'b1;
@@ -129,12 +193,15 @@ module adb_device(
 			dbg_listen_seen <= 0; dbg_listen_done <= 0;
 `endif
 			kbdFifoRd <= 0; kbdFifoWr <= 0;
-			mouseX <= 0; mouseY <= 0; mouseButton <= 0; mouse_evt <= 0; mouse_init <= 1'b1;
+			mouse_take <= 0; mouse_init <= 1'b1;
 			kstb_s1 <= ps2_key[10]; kstb_s2 <= ps2_key[10]; kstb_s3 <= ps2_key[10]; kstb_d <= ps2_key[10];
 			keyRaw_s1 <= 0; keyRaw_s2 <= 0; keyData <= 8'h7F; key_pending <= 0; capslock <= 0;
+			capslock_held <= 0;
+			osd_s1 <= 0; osd_s2 <= 0; osd_d <= 0; chord_busy <= 0; chord_cmd <= 0; chord_esc <= 0; chord_step <= 0; chord_timer <= 0;
 			mstb_s1 <= ps2_mouse[24]; mstb_s2 <= ps2_mouse[24]; mstb_s3 <= ps2_mouse[24]; mstb_d <= ps2_mouse[24];
 			mX_s1 <= 0; mX_s2 <= 0; mY_s1 <= 0; mY_s2 <= 0; mBtn_s1 <= 0; mBtn_s2 <= 0;
 		end else begin
+			mouse_take <= 1'b0;
 			// ---- synchronizers (free running) ----
 			hl_d <= host_line;
 			kstb_s1 <= ps2_key[10];   kstb_s2 <= kstb_s1;   kstb_s3 <= kstb_s2;
@@ -152,8 +219,14 @@ module adb_device(
 			key_pending <= 1'b0;
 			if (key_edge) begin
 				kstb_d <= kstb_s3;
-				if (capslock_key && press) capslock <= ~capslock;
-				key_pending <= 1'b1;
+				// ADB Caps Lock latches mechanically. Each tap sends one transition.
+				if (capslock_key) begin
+					capslock_held <= press;
+					if (press && !capslock_held) begin
+						capslock <= ~capslock;
+						key_pending <= 1'b1;
+					end
+				end else key_pending <= 1'b1;
 				case (key_sc) // Scan Code Set 2 -> ADB scan codes
 			  9'h000: keyData[6:0] <= 7'h7F;
 			  9'h001: keyData[6:0] <= 7'h65;	//F9
@@ -450,7 +523,7 @@ module adb_device(
 			  9'h124: keyData[6:0] <= 7'h7F;
 			  9'h125: keyData[6:0] <= 7'h7F;
 			  9'h126: keyData[6:0] <= 7'h7F;
-			  9'h127: keyData[6:0] <= 7'h7F;
+			  9'h127: keyData[6:0] <= 7'h3A;	//RIGHT WINDOWS KEY (option)
 			  9'h128: keyData[6:0] <= 7'h7F;
 			  9'h129: keyData[6:0] <= 7'h7F;
 			  9'h12a: keyData[6:0] <= 7'h7F;
@@ -668,30 +741,37 @@ module adb_device(
 			  9'h1fe: keyData[6:0] <= 7'h7F;
 			  9'h1ff: keyData[6:0] <= 7'h7F;
 				endcase
-				keyData[7] <= ~press;   // 1 = key-up, 0 = key-down
+				keyData[7] <= capslock_key ? capslock : ~press;   // 1 = key-up
 			end
 
-			// push decoded key into the FIFO (one cycle after decode)
+			// push decoded key into the FIFO (one cycle after decode). Unmapped
+			// keys ($7F) are dropped, so a $7F entry is always the power key.
 			if (key_pending && keyData[6:0] != 7'h7F) begin
 				kbdFifo[kbdFifoWr] <= keyData;
 				kbdFifoWr <= kbdFifoWr + 3'd1;
 			end
-
-			// ---- PS2 mouse: update on the synchronized strobe edge ----
-			if (mouse_edge) begin
-				mstb_d <= mstb_s3;
-				if (mX_s2 != 9'd0 || mY_s2 != 9'd0 || mBtn_s2 != mouseButton) begin
-					// clamp signed-9 delta to signed-7 (matches lbmactwo)
-					if (~mX_s2[8] & |mX_s2[7:6])       mouseX <= 7'h3F;
-					else if (mX_s2[8] & ~mX_s2[6])     mouseX <= 7'h40;
-					else                                mouseX <= mX_s2[6:0];
-					if (~mY_s2[8] & |mY_s2[7:6])       mouseY <= 7'h40;
-					else if (mY_s2[8] & ~mY_s2[6])     mouseY <= 7'h3F;
-					else                                mouseY <= -mY_s2[6:0];
-					mouseButton <= mBtn_s2;
-					mouse_evt   <= 1'b1;
+			else if (chord_busy && chord_timer == 0 && !key_pending) begin
+				if (!chord_skip) begin
+					kbdFifo[kbdFifoWr] <= chord_code;
+					kbdFifoWr <= kbdFifoWr + 3'd1;
+					chord_timer <= T_CHORD;
 				end
+				chord_step <= chord_step + 3'd1;
+				if (chord_step == 3'd5) chord_busy <= 1'b0;
 			end
+
+			// ---- OSD chords: modifiers down, key down, key up, modifiers up ----
+			osd_s1 <= osd_chord; osd_s2 <= osd_s1; osd_d <= osd_s2;
+			if (chord_timer != 0) chord_timer <= chord_timer - 20'd1;
+			if (!chord_busy && |(osd_s2 & ~osd_d)) begin
+				chord_busy  <= 1'b1;
+				chord_step  <= 3'd0;
+				chord_timer <= 20'd0;
+				chord_cmd   <= !(osd_s2[0] & ~osd_d[0]);
+				chord_esc   <= !(osd_s2[0] & ~osd_d[0]) && !(osd_s2[1] & ~osd_d[1]);
+			end
+
+			mstb_d <= mstb_s3;
 
 			// ---- ADB line state machine ----
 			case (st)
@@ -740,7 +820,13 @@ module adb_device(
 								2'd0: begin
 									if (!kbdFifoEmpty) begin
 										resp0 <= kbdFifo[kbdFifoRd];
-										if (kbdFifoRd + 3'd1 != kbdFifoWr) begin
+										if (kbdFifo[kbdFifoRd][6:0] == 7'h7F) begin
+											// power key: the code fills both bytes,
+											// $7F7F down and $FFFF up
+											resp1 <= kbdFifo[kbdFifoRd];
+											kbdFifoRd <= kbdFifoRd + 3'd1;
+										end else if (kbdFifoRd + 3'd1 != kbdFifoWr &&
+										             kbdFifo[kbdFifoRd + 3'd1][6:0] != 7'h7F) begin
 											resp1 <= kbdFifo[kbdFifoRd + 3'd1];
 											kbdFifoRd <= kbdFifoRd + 3'd2;
 										end else begin
@@ -758,10 +844,10 @@ module adb_device(
 								2'd3: begin resp0 <= {1'b0,1'b1,1'b1,1'b0,mouse_addr}; resp1 <= 8'h01; resp_len <= 2'd2; end
 								2'd0: begin
 									if (mouse_evt) begin
-										resp0 <= {~mouseButton, mouseY};
-										resp1 <= {1'b1, mouseX};
+										resp0 <= {~btn_next, clamp7(mouseY)};
+										resp1 <= {1'b1, clamp7(mouseX)};
 										resp_len <= 2'd2;
-										mouse_evt <= 1'b0; mouseX <= 0; mouseY <= 0;
+										mouse_take <= 1'b1;
 									end else if (mouse_init) begin
 										resp0 <= 8'h80; resp1 <= 8'h80; resp_len <= 2'd2;
 										mouse_init <= 1'b0;

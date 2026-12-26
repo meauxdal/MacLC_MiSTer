@@ -1,0 +1,19 @@
+set_global_assignment -name TOP_LEVEL_ENTITY sys_top
+# Mac LC II: the LC with a 68030 and 4 MB on the board.
+# MacLC.qsf, with the scaler's DDR3 port held shut through the first reset
+source configs/maclc_guarded.tcl
+# Seed 4 (from MacLC.qsf) misses hold on the SDRAM write data here.
+set_global_assignment -name SEED 7
+set_global_assignment -name VERILOG_MACRO "MACLCII=1"
+set_global_assignment -name QIP_FILE rtl/cpu/mc68030.qip
+set_global_assignment -name VERILOG_FILE rtl/pll_lcii.v
+# The first 68030, TG68K with an MMU. Uncomment the macro to build with it.
+set_global_assignment -name QIP_FILE rtl/tg68k_030/TG68K_030.qip
+# set_global_assignment -name VERILOG_MACRO "MACLCII_TG68K=1"
+set_global_assignment -name SDC_FILE MacLCII.sdc
+
+# The 68030 leaves no room for these beside the IIe card.
+set_global_assignment -name VERILOG_MACRO "MACLC_NO_CDROM=1"
+set_global_assignment -name VERILOG_MACRO "MACLC_NO_ETHERNET=1"
+
+set_instance_assignment -name PARTITION_HIERARCHY root_partition -to | -section_id Top

@@ -1,6 +1,9 @@
 module addrController_top(
 	// clocks:
 	input clk,
+`ifdef MACLCII
+	input clk16_hold,             // hold busPhase one clk, to pair it with clk_cpu
+`endif
 	output clk8,
 	output clk8_en_p,
 	output clk8_en_n,
@@ -41,7 +44,7 @@ module addrController_top(
 	input pds_claim,
 
 	// RAM/ROM:
-	output [22:0] memoryAddr,  // 23-bit SDRAM word address
+	output [23:0] memoryAddr,  // SDRAM word address
 	output _memoryUDS,
 	output _memoryLDS,
 	output _romOE,
@@ -54,8 +57,8 @@ module addrController_top(
 	                       // sequencer must not start a CPU access (Phase C)
 	input  cpu_wr_ack,     // demand write acked (sdram cpu_done): strobes the
 	                       // VRAM BRAM write mirror once per CPU write cycle
-	input  flp_present,    // a disk is in either drive: only then do floppy fetch
-	                       // windows (and their CPU guard) run at all — see flp_ok
+	input  [1:0] flp_present, // {ext,int} a disk is in that drive: only then do its
+	                       // fetch windows (and their CPU guard) run — see flp_ok
 	input  dio_download,   // HPS is writing SDRAM (image download) — invalidates
 	                       // the floppy served-address cache, see below
 
@@ -104,9 +107,17 @@ module addrController_top(
 	reg [1:0] extra_slot_count;
 
 	always @(posedge clk) begin
+`ifdef MACLCII
+		if (!clk16_hold) begin
+			busPhase <= busPhase + 1'd1;
+			if (busPhase == 2'b11)
+				busCycle <= busCycle + 2'd1;
+		end
+`else
 		busPhase <= busPhase + 1'd1;
 		if (busPhase == 2'b11)
 			busCycle <= busCycle + 2'd1;
+`endif
 	end
 	assign memoryLatch = busPhase == 2'd3;
 	assign clk8 = !busPhase[1];
@@ -159,12 +170,13 @@ module addrController_top(
 	// All outputs are 23-bit SDRAM word addresses
 	//
 	// SDRAM Layout (word addresses):
-	//   $000000-$0FFFFF  Motherboard RAM (2MB)
+	//   $000000-$0FFFFF  Motherboard RAM (2MB; a 4MB board runs to $1FFFFF,
+	//                    over the SIMM window, so it cannot have a SIMM)
 	//   $100000-$4FFFFF  SIMM RAM (up to 8MB)
 	//   $500000-$53FFFF  ROM (512KB)
 	//   $580000-$5BFFFF  VRAM (512KB)
-	//   $600000-$6FFFFF  Floppy disk image 1 (2MB)
-	//   $700000-$7FFFFF  Floppy disk image 2 (2MB)
+	//   $600000-$7FFFFF  Floppy 1 image (4 MiB)
+	//   $800000-$9FFFFF  Floppy 2 image (4 MiB)
 	// ============================================================
 
 	// Decode SIMM size from the PHYSICAL config, NOT the ROM-written register.
@@ -191,16 +203,17 @@ module addrController_top(
 	// CPU byte addr -> word addr
 	wire [21:0] cpu_word = cpuAddr[22:1];
 
-	// Motherboard mirror offset: (cpu_word - simm_words) mod 2MB
+	// Motherboard mirror offset: (cpu_word - simm_words) mod board size
 	// (dead when the SIMM fills the whole lower bank, e.g. 8MB, but kept width-clean)
 	wire [22:0] mb_mirror_offset_raw = {1'b0, cpu_word} - simm_word_size;
-	wire [19:0] mb_mirror_offset = mb_mirror_offset_raw[19:0];  // Wrap to 2MB (1M words)
+	wire [20:0] mb_mirror_offset = {mb_mirror_offset_raw[20] & ~ram_config_phys[5],
+	                                mb_mirror_offset_raw[19:0]};
 
 	// V8 RAM translation to SDRAM word address
 	wire [22:0] ram_sdram_word =
 		motherboard_high ? {3'b000, cpuAddr[20:1]} :                          // → Motherboard at SDRAM $000000
 		in_simm          ? (23'h100000 + {1'b0, cpu_word}) :                  // → SIMM at SDRAM $100000+
-		                   {3'b000, mb_mirror_offset};                        // → Motherboard mirror at SDRAM $000000+
+		                   {2'b00, mb_mirror_offset};                        // → Motherboard mirror at SDRAM $000000+
 
 	// ROM translation: SDRAM word $500000 + offset within 512KB
 	wire [22:0] rom_sdram_word = {5'b10100, cpuAddr[18:1]};  // $500000 + offset
@@ -272,8 +285,8 @@ module addrController_top(
 `endif
 
 	// Floppy disk addresses: byte offset → SDRAM word
-	wire [22:0] dsk_int_sdram_word = 23'h600000 + {2'b0, dskReadAddrInt[21:1]};
-	wire [22:0] dsk_ext_sdram_word = 23'h700000 + {2'b0, dskReadAddrExt[21:1]};
+	wire [23:0] dsk_int_sdram_word = 24'h600000 + {3'b0, dskReadAddrInt[21:1]};
+	wire [23:0] dsk_ext_sdram_word = 24'h800000 + {3'b0, dskReadAddrExt[21:1]};
 
 	// CPU address mux (selects based on address decode)
 	wire [22:0] cpu_sdram_word = selectVRAM ? vram_sdram_word :
@@ -353,9 +366,11 @@ module addrController_top(
 	// with a floppy mounted BYTE-FOR-BYTE identical to the configuration that
 	// was hardware-validated, and only reclaims the bandwidth in the case where
 	// the floppy path is provably idle.
-	wire flp_ok = !dio_download && flp_present;
-	assign dskReadAckInt = (extraBusControl == 1'b1) && (extra_slot_count == 0) && flp_ok;
-	assign dskReadAckExt = (extraBusControl == 1'b1) && (extra_slot_count == 1) && flp_ok;
+	// Per drive: an empty drive costs nothing, and a drive whose image is still
+	// loading is not present, so it cannot disturb the other drive's fetches.
+	wire [1:0] flp_ok = flp_present & {2{!dio_download}};
+	assign dskReadAckInt = (extraBusControl == 1'b1) && (extra_slot_count == 0) && flp_ok[0];
+	assign dskReadAckExt = (extraBusControl == 1'b1) && (extra_slot_count == 1) && flp_ok[1];
 	// extra_slot_count == 2 is now idle (legacy sound DMA removed)
 
 	// flp_guard: a pending floppy window fires this rotation — hold off new
@@ -365,14 +380,15 @@ module addrController_top(
 	// (not just its last 3 ticks) costs the CPU at most one extra slot only
 	// while a floppy fetch is actually pending, and makes the guard's rise
 	// race-free against the sequencer's clk_64 sampling.
-	assign flp_guard = ((extra_slot_count == 2'd0) || (extra_slot_count == 2'd1)) &&
-	                   ((busCycle == 2'b01) || (busCycle == 2'b10)) && flp_ok;
+	assign flp_guard = (((extra_slot_count == 2'd0) && flp_ok[0]) ||
+	                    ((extra_slot_count == 2'd1) && flp_ok[1])) &&
+	                   ((busCycle == 2'b01) || (busCycle == 2'b10));
 
 	// Final SDRAM word address output
 	assign memoryAddr =
 		dskReadAckInt ? dsk_int_sdram_word :
 		dskReadAckExt ? dsk_ext_sdram_word :
-		addr_mux;
+		{1'b0, addr_mux};
 
 	// ============================================================
 	// Address decoder

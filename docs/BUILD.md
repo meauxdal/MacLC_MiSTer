@@ -8,6 +8,33 @@ edits). For the GUI, just open `MacLC.qpf` in Quartus and run a full compilation
 The build **never touches the MiSTer** — deploying is a separate step (see
 [Deploy](#deploy-optional-separate-step)).
 
+## Apple IIe card measurement branch
+
+Develop the card directly on `integration-test`, using `MacLC.qpf`,
+`MacLC.sv`, `rtl/` and `files.qip`. The integrated card uses the normal
+`output_files/MacLC.rbf`; no separate IIe project or preparation step is needed.
+Card and host RTL, tests and fixtures are tracked here; the sibling
+Apple-IIe-Card checkout holds documentation. Keep `sys` aligned with upstream MiSTer.
+
+This branch omits CD-ROM/audio, the second floppy, 480i/de-flicker,
+Ethernet, MT32-pi and BlueSCSI Toolbox hardware. Native progressive video,
+two SCSI hard disks, PRAM and the internal floppy remain. `sys` is unchanged.
+Media slot numbers are retained for saved mounts; unused slots are tied off.
+
+Compare Quartus fitter logic, register, memory-bit and M10K totals and timing
+against parent `814a7e0`, using the same tool version, device and seed.
+Boot the IIe software and check floppy access before trusting hardware results.
+
+### Offline OSD check
+
+Run `python scripts/osd_check.py --baseline 814a7e0` to check the native
+menu, root and submenu selection, hide masks, flat mode,
+scrolling, media slots and status ranges without building hardware. The baseline
+check verifies that the remaining saved option values and media mappings survive.
+The check models Main's drawing and selection separately; it does not execute
+Main or replace a hardware OSD check. Its source revision references and optional
+`--main-source-dir` cross-check are documented in the script.
+
 ## Prerequisites
 
 - **Intel Quartus Prime 17.0.2 Lite Edition** installed. Typical `bin` locations:

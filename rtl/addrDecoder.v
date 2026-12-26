@@ -94,10 +94,12 @@ module addrDecoder(
     // SIMM config (config[7:6]=11) drops the low motherboard placement.
     wire [23:0] mb_location = simm_byte_size;          // == 0 when no SIMM
     wire        mb_present  = (ram_config[7:6] != 2'b11);
+    // Config bit 5: 0 = 4 MB on the board (LC II), 1 = 2 MB.
+    wire [23:0] mb_size     = ram_config_phys[5] ? 24'h200000 : 24'h400000;
 
     // Valid RAM ranges:
     //   SIMM:            $000000 to simm_byte_size-1 (only if SIMM present)
-    //   Motherboard low: [mb_location, mb_location+2MB) (the soldered 2MB)
+    //   Motherboard low: [mb_location, mb_location+mb_size)
     //   Motherboard high:$800000-$9FFFFF (always-present 2MB mirror)
     wire in_simm_range = (ram_config_phys[7:6] != 2'b00) && (address[23:0] < simm_byte_size);
     // The motherboard-low mirror (e.g. $0-$1FFFFF when no SIMM) is gated on
@@ -109,7 +111,7 @@ module addrDecoder(
     // gated: for SIMM configs MAME maps the real SIMM at $0 during enumeration.)
     wire in_motherboard_low = ram_configured && mb_present &&
                               (address[23:0] >= mb_location) &&
-                              (address[23:0] <  (mb_location + 24'h200000));
+                              (address[23:0] <  (mb_location + mb_size));
     wire in_motherboard_range = (address[23:21] == 3'b100);  // $800000-$9FFFFF
 
     always @(*) begin

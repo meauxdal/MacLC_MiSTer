@@ -50,7 +50,7 @@ module tb_sense;
 		.selectSWIM(selectSWIM), ._cpuRW(_cpuRW), ._cpuUDS(_cpuUDS),
 		.dataIn(dataIn), .cpuAddrRegHi(cpuAddrRegHi),
 		.SEL(SEL), .driveSel(driveSel), .dataOut(dataOut),
-		.insertDisk(2'b01), .diskEject(), .diskSides(2'b01), .mediaSides(2'b11),
+		.insertDisk(2'b01), .diskEject(), .diskSides(2'b01), .diskTags(2'b00), .diskMoofBytes(46'd0), .mediaSides(2'b11),
 		.diskMFM(2'b01), .diskHD(2'b01),
 		.diskMotor(), .diskAct(),
 		.dskReadAddrInt(dskReadAddrInt), .dskReadAckInt(dskReadAckInt),
@@ -82,6 +82,23 @@ module tb_sense;
 		swim_acc(4'b1110, d);           // q7 off
 		swim_acc(4'b1101, d);           // q6 on -> this read returns IWM status
 		sense = d[7];
+	end
+	endtask
+
+	reg ejected = 0;
+	always @(posedge clk) if (dut.diskEject[0]) ejected <= 1'b1;
+
+	// EJECT is {ss,ca2,ca1,ca0} = 7, committed by LSTRB.
+	task strobe_eject;
+		reg [7:0] d;
+	begin
+		SEL = 0;
+		swim_acc(4'b0001, d);           // ca0 = 1
+		swim_acc(4'b0011, d);           // ca1 = 1
+		swim_acc(4'b0101, d);           // ca2 = 1
+		swim_acc(4'b0111, d);           // lstrb = 1
+		swim_acc(4'b0110, d);           // lstrb = 0
+		repeat (200) @(posedge clk);
 	end
 	endtask
 
@@ -136,6 +153,30 @@ module tb_sense;
 				         i[3:0], names[i], s, expect_v[i][0]);
 				fails = fails + 1;
 			end
+		end
+		// Drive 2 is absent, so every register floats high. NoDrive (7)
+		// reading 1 is what keeps the driver from adding a drive 2.
+		// ENABLE stays on across the select, as in the ROM's boot probe.
+		swim_acc(4'b1011, dummy);   // select drive 2
+		for (i = 0; i < 16; i = i + 1) begin
+			read_sense(i[3:0], s);
+			if (s !== 1'b1) begin
+				$display(" drive 2 reg %x %-12s   %b     1               ** MISMATCH **",
+				         i[3:0], names[i], s);
+				fails = fails + 1;
+			end
+		end
+		// The probe strobes EJECT at drive 2, which must not reach drive 1.
+		strobe_eject;
+		if (ejected) begin
+			$display(" ** drive 2 EJECT EJECTED DRIVE 1");
+			fails = fails + 1;
+		end
+		swim_acc(4'b1010, dummy);   // select drive 1
+		strobe_eject;
+		if (!ejected) begin
+			$display(" ** drive 1 EJECT IGNORED");
+			fails = fails + 1;
 		end
 		$display("SENSE SWEEP: %0d mismatches", fails);
 		$finish;

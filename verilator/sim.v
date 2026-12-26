@@ -8,6 +8,9 @@
 module emu
 (
 	input         clk_sys,
+`ifdef MACLCII
+	input         clk_cpu,   // half of clk_sys, rising with it
+`endif
 	input         reset,
 
 	// PS2 keyboard/mouse
@@ -191,7 +194,11 @@ module emu
 	assign AUDIO_R = asc_sample_r;
 
 	// Mac LC memory configuration
+`ifdef MACLCII
+	wire [7:0] configRAMSize = 8'h04; // 4MB board, no SIMM
+`else
 	wire [7:0] configRAMSize = 8'h24; // 2MB: no SIMM, 2MB board only
+`endif
 	wire [7:0] pvia_ram_config_out;   // Active RAM config from pseudovia
 	wire       pvia_ram_configured;   // ROM has programmed V8 config ($0 mirror enable)
 
@@ -222,7 +229,7 @@ module emu
 	wire E_rising, E_falling;
 	wire [2:0] _cpuIPL;       // final IPL to CPU (Level-7 NMI applied below)
 	wire [2:0] _cpuIPL_dc;    // raw IPL from dataController (VIA1 / PseudoVIA / SCC)
-	wire [2:0] cpuFC;
+	wire [2:0] cpuFC /* verilator public_flat_rd */;
 	wire [7:0] cpuAddrHi;
 	wire [31:0] cpuAddr;
 	assign cpuAddr[0] = 1'b0;
@@ -236,7 +243,7 @@ module emu
 	wire dioBusControl;
 	wire cpuBusControl;
 	wire flp_guard;
-	wire [22:0] memoryAddr;  // 23-bit SDRAM word address from address controller
+	wire [23:0] memoryAddr;  // SDRAM word address from address controller
 	wire [15:0] memoryDataOut;
 	wire memoryLatch;
 	// peripherals
@@ -484,12 +491,67 @@ module emu
 	end
 `endif
 
+`ifdef MACLCII
+`ifndef MACLCII_TG68K
+	// RAM and ROM only: never I/O, VRAM, slot space or the ROM's boot
+	// overlay at $0. The CPU sees this as CIIN.
+	wire cpu_cacheable = (selectRAM || selectROM) && !memoryOverlayOn &&
+	                     !pds_card_sel && !slot_space && cpuFC != 3'b111;
+	wire cpu_phi2_due;
+	wire clk16_hold = cpu_en_n != cpu_phi2_due;
+
+	// Bender's 68030 (rtl/cpu/mc68030) on clk_cpu, half of clk_sys.
+	mc68030_lcii cpu030 (
+		.clk        ( clk_sys ),
+		.clk_cpu    ( clk_cpu ),
+		.reset      ( !_cpuReset ),
+		.phi1       ( cpu_en_p ),
+		.phi2       ( cpu_en_n ),
+		.phi2_due   ( cpu_phi2_due ),
+		.addr       ( tg68_a ),
+		.fc         ( { tg68_fc2, tg68_fc1, tg68_fc0 } ),
+		.as_n       ( tg68_as_n ),
+		.uds_n      ( tg68_uds_n ),
+		.lds_n      ( tg68_lds_n ),
+		.rw_n       ( tg68_rw ),
+		.longword   ( tg68_longword ),
+		.dout       ( tg68_dout ),
+		.din        ( pds_card_sel ? pds_dout : slot_space ? 16'hFFFF : dataControllerDataOut ),
+		.dtack_n    ( _cpuDTACK ),
+		.berr       ( cpu_berr ),
+		.cacheable  ( cpu_cacheable ),
+		.ipl        ( _cpuIPL ),
+		.reset_n    ( tg68_reset_n ),
+		.E_PosClkEn ( tg68_E_falling ),
+		.E_NegClkEn ( tg68_E_rising ),
+		.vma_n      ( tg68_vma_n ),
+		.vpa_n      ( _cpuVPA ),
+		.busstate   ( tg68_busstate )
+	);
+`define MACLCII_CPU030
+`else
+	wire clk16_hold = 1'b0;
+`endif
+`endif
+
+`ifndef MACLCII_CPU030
+`ifdef MACLCII
+	tg68k_030 tg68k (
+`else
 	tg68k tg68k (
+`endif
 		.clk        ( clk_sys      ),
 		.reset      ( !_cpuReset ),
 		.phi1       ( cpu_en_p  ),
 		.phi2       ( cpu_en_n  ),
+`ifdef MACLCII
+		.cpu        ( 2'b10 ),   // 68030
+		.cpu_turbo  ( 1'b0 ),
+		.ram_size_bytes  ( 27'd0 ),
+		.fill_data_valid ( 1'b0 ),
+`else
 		.cpu        ( {status_cpu[1], |status_cpu} ),
+`endif
 
 		.dtack_n    ( _cpuDTACK  ),
 		.rw_n       ( tg68_rw    ),
@@ -517,9 +579,12 @@ module emu
 		.dout       ( tg68_dout ),
 		.longword   ( tg68_longword ),
 		.addr       ( tg68_a ),
+`ifndef MACLCII
 		.addr_early ( tg68_a_early ),
+`endif
 		.busstate   ( tg68_busstate )
 	);
+`endif
 
 	// ── Fetch cache (ported 2026-08-18 from branch i-cache @b393eaf) ─────────
 	// Answers instruction fetches from on-chip BRAM. It is fed the EARLY
@@ -539,6 +604,11 @@ module emu
 	wire        icache_hit;
 	wire [15:0] icache_data;
 	wire        icache_hit_now;   // per-access request-suppression verdict
+`ifdef MACLCII
+	assign icache_hit     = 1'b0;
+	assign icache_data    = 16'hFFFF;
+	assign icache_hit_now = 1'b0;
+`else
 	fetch_cache #(.LOG2_WORDS(9)) icache (
 		.clk        ( clk_sys ),
 		.reset      ( ~_cpuReset ),
@@ -555,6 +625,7 @@ module emu
 		.hit_data   ( icache_data ),
 		.hit_now    ( icache_hit_now )
 	);
+`endif
 
 	// CPU debug - capture PC and opcode during instruction fetch
 	// busstate: 00 = fetch code, 10 = read data, 11 = write data, 01 = idle
@@ -624,8 +695,11 @@ module emu
 	wire dsk_int_ins;
 	addrController_top ac0
 	(
-		.flp_present(dsk_int_ins),
+		.flp_present({1'b0, dsk_int_ins}),
 		.clk(clk_sys),
+`ifdef MACLCII
+		.clk16_hold(clk16_hold),
+`endif
 		.clk8(clk8),
 		.clk8_en_p(clk8_en_p),
 		.clk8_en_n(clk8_en_n),
@@ -792,6 +866,7 @@ module emu
 
 		.video_mode(v8_video_mode),
 		.monitor_id(v8_monitor_id),
+		.iie_mode(pvia_ram_config_out[0]),
 
 		.hsync(v8_hsync),
 		.vsync(v8_vsync),
@@ -889,7 +964,12 @@ module emu
 	// Forward declaration: the floppy fetch byte is assigned further down,
 	// after the RAM instantiation that produces ram_do_raw.
 	wire [15:0] extra_rom_data_demux;
-	dataController_top #(SCSI_DEVS) dc0
+	dataController_top #(
+`ifdef SIM_FLOPPY2
+		.EXT_DRIVE(1),
+`endif
+		.SCSI_DEVS(SCSI_DEVS)
+	) dc0
 	(
 		.clk32(clk_sys),
 		.clk8_en_p(clk8_en_p),
@@ -944,6 +1024,7 @@ module emu
 		.pseudovia_data_in(pseudovia_dout),
 
 		.ps2_key(ps2_key),
+		.osd_chord(3'b000),
 		.capslock(capslock),
 		.ps2_mouse(ps2_mouse),
 		.serialIn(serialIn),
@@ -958,9 +1039,9 @@ module emu
 		.vid_alt(vid_alt),
 
 
-		// second floppy removed 2026-09-15 — drive 1 is permanently empty
+		// SIM_FLOPPY2 fits the second drive, always empty here
 		.insertDisk({1'b0, dsk_int_ins}),
-		.diskSides({1'b0, dsk_int_ds}),
+		.diskSides({1'b0, dsk_int_ds}), .diskTags(2'b00), .diskMoofBytes(46'd0),
 		// sim.v has no floppy_loader (images arrive by ioctl_download here),
 		// so there is no volume sniff: "unknown", the term that never lowers
 		// the sidedness ceiling. Tracked in docs/verilator_differences.md.
@@ -979,6 +1060,8 @@ module emu
 		// hps_io block device behind the floppy slot, so there is no .dsk to
 		// write back to. floppy_sd.v is exercised by its own bench.
 		.wrCommitAddr(), .wrSdBufAddr(), .wrSdBufData(), .wrSdBufWr(),
+		.wrSdAddrExt(), .wrSdDataExt(), .wrSdReqExt(), .wrSdAckExt(1'b0),
+		.wrCommitDoneExt(), .wrCommitAddrExt(),
 		.diskHD({1'b0, dsk_int_hd}),
 		.diskEject(diskEject),
 		.dskReadAddrInt(dskReadAddrInt),
@@ -1103,8 +1186,6 @@ module emu
 	// Download addresses (SDRAM word addresses):
 	//   ROM:      $500000 + offset
 	//   Floppy 1: $600000 + offset
-	//   ($700000 was Floppy 2, removed 2026-09-15; addrController still maps
-	//    the region for floppyExt's read path, which never has media now)
 	reg [22:0] dio_a;
 	reg [15:0] dio_data;
 
@@ -1170,7 +1251,7 @@ module emu
 	// This also removes a real sim-vs-FPGA divergence: the old sim path fired
 	// on `ioctl_wr` rather than the dioBusControl slot, and skipped the DC42
 	// header offset that MacLC.sv applies via dio_a.
-	wire [24:0] ram_addr = {2'b00, memoryAddr[22:0]};
+	wire [24:0] ram_addr = {1'b0, memoryAddr};
 	wire [15:0] ram_din  = memoryDataOut;
 	wire  [1:0] ram_ds   = { !_memoryUDS, !_memoryLDS };
 	wire        ram_we   = !_ramWE;
@@ -1252,7 +1333,7 @@ module emu
 		// floppy windows claim — so a pending floppy fetch would starve them.
 		.flp_win        ( (dskReadAckInt || dskReadAckExt) && !dio_download ),
 		.flp_addr       ( ram_addr[23:0] ),
-		.flp_guard      ( ram_flpguard_q ),
+		.flp_guard      ( (flp_guard && !dio_download) || ram_flpguard_q ),
 
 		// download port (see the root-cause note above / in rtl/sdram.v)
 		.dl_req         ( ram_dlreq_q  ),

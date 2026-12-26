@@ -24,26 +24,36 @@ module emu
 	`include "sys/emu_ports.vh"
 );
 	assign ADC_BUS  = 'Z;
+`ifdef MACLC_NO_MT32PI
+	assign USER_OUT = '1;
+`else
 	// USER_OUT is driven by the mt32pi instance (user-port MIDI + I2C);
 	// unused user-port pins are held at '1 inside sys/mt32pi.sv.
+`endif
 
-	// DDR3 port: wholly owned by the PDS Ethernet card's shared-memory mailbox
-	// (rtl/pds/pds_enet.sv — Main's mac_eth service serves the other side).
-	// Single clock domain: the mailbox runs in clk_sys.
-	assign DDRAM_CLK      = clk_sys;
-	assign DDRAM_BURSTCNT = pds_mem_burst;
-	assign DDRAM_ADDR     = pds_mem_addr;
-	assign DDRAM_DIN      = pds_mem_wdata;
-	assign DDRAM_BE       = pds_mem_be;
-	assign DDRAM_RD       = pds_mem_rd;
-	assign DDRAM_WE       = pds_mem_we;
+	// DDR3 port: shared by the DDR3 framebuffer (rtl/vram_ddr3.sv), the PDS
+	// Ethernet card's mailbox (rtl/pds/pds_enet.sv, Main's mac_eth service
+	// serves the other side) and the 480i frame store. See "DDR3 PORT" below.
 	wire [28:0] pds_mem_addr;
 	wire  [7:0] pds_mem_burst, pds_mem_be;
 	wire        pds_mem_rd, pds_mem_we;
 	wire [63:0] pds_mem_wdata;
 	assign {SD_SCK, SD_MOSI, SD_CS} = 'Z;
 
-	assign LED_USER  = dio_download || (disk_act ^ |diskMotor);
+    wire iie_diagnostic_boundary, iie_diagnostic_fault;
+    wire [271:0] iie_debug_status;
+    wire [127:0] iie_drive_debug;
+    wire [95:0] iie_scan_debug;
+    reg [24:0] iie_diagnostic_ticks = 0;
+    always @(posedge clk_sys) begin
+        if (!pll_locked || (!iie_diagnostic_boundary && !iie_diagnostic_fault))
+            iie_diagnostic_ticks <= 0;
+        else
+            iie_diagnostic_ticks <= iie_diagnostic_ticks + 25'd1;
+    end
+    assign LED_USER = iie_diagnostic_fault ? iie_diagnostic_ticks[21] :
+                      iie_diagnostic_boundary ? iie_diagnostic_ticks[24] :
+                      dio_download || (disk_act ^ |diskMotor);
 	assign LED_DISK  = 0;
 	assign LED_POWER = 0;
 	assign BUTTONS   = 0;
@@ -60,15 +70,7 @@ module emu
 		.VGA_DE_IN(VGA_DE),
 		.VGA_DE(),
 
-		// "Original" aspect = true 4:3. Both LC monitor modes are 4:3
-		// (640x480 VGA, monitor ID 6, and 512x384 12" RGB, monitor ID 2).
-		// The previous 256:171 (1.497:1) was the Mac PLUS 512x342 screen,
-		// inherited at the initial import — besides drawing ~12% too wide,
-		// it OVERFLOWED integer scaling on 5:4/4:3 panels (V-Integer at
-		// 1280x1024 requested 960*256/171 = 1437 px on a 1280 px panel →
-		// blank screen; sys/video_freak.sv V-Integer emits htarget itself).
-		// Offline gate: scripts/aspect_check.py (models video_scale_int).
-		// Do NOT "restore" 256:171 for any monitor mode.
+		// Both LC monitor modes are 4:3 (640x480 and 512x384)
 		.ARX((!ar) ? 12'd4 : (ar - 1'd1)),
 		.ARY((!ar) ? 12'd3 : 12'd0),
 		.CROP_SIZE(0),
@@ -76,63 +78,120 @@ module emu
 		.SCALE(status[13:12])
 	);
 	
+	// The LC took a second 3.5" drive; the LC II had one connector. The 480i
+	// build leaves it out for space.
+`ifndef MACLCII
+`ifndef MAC_TV525
+`ifndef MACLC_NO_EXT_FLOPPY
+	`define MACLC_FLOPPY2
+`endif
+`endif
+`endif
+`ifdef MACLC_FLOPPY2
+	localparam FLOPPIES = 2;
+`else
+	localparam FLOPPIES = 1;
+`endif
+
 	`include "build_id.v"
 	localparam CONF_STR = {
+`ifdef MACLCII
+		"MacLCII;UART57600:115200,MIDI;",
+`else
 		"MACLC;UART57600:115200,MIDI;",
-		// Layout follows the computer-core OSD standard (danifunker/
-		// hp9000-715_MiSTer docs/osd-standard.md). Status bits are unchanged
-		// from the flat layout, so saved .CFG files still apply.
-		// CD-ROM (SCSI ID 3): ISO/TOAST are raw 2048-byte images; CUE/BIN/CHD
-		// go through Main's translation layer.
-		"SC0,IMGVHDHDA,Pri. disk (ID 0);",
-		"SC1,IMGVHDHDA,Disk (ID 1);",
-		"SC4,ISOTO*CUEBINCHD,CD-ROM (ID 3);",
-		"S6,DSKIMG,Floppy;",
-		"F0,ROM,Load ROM;",
+`endif
+`ifdef MACLC_FLOPPY2
+		// Slot 10 (needs updated Main: an older one reads A as slot 0)
+		"S6,DSKIM*DC*MO*PO ,3.5 Floppy 1;",
+		"SA,DSKIM*DC*MO*PO ,3.5 Floppy 2;",
+`else
+		"S6,DSKIM*DC*MO*PO ,3.5 Floppy;",
+`endif
+		"O3,Floppy Write Protect,Off,On;",
 		"-;",
+		"SC0,IMGVHDHDA,HDD (SCSI ID 0);",
+		"SC1,IMGVHDHDA,HDD (SCSI ID 1);",
+`ifndef MACLC_NO_CDROM
+		"-;",
+		"SC4,ISOTO*CUEBINCHD,CD-ROM (SCSI ID 3);",
+`endif
+		// IIe card 5.25 drives are slots 8 and 9 (needs updated Main)
+		"-;",
+		"S8,WOZDSKDO PO NIB2MG,IIe 5.25 Drive 1;",
+		"H4S9,WOZDSKDO PO NIB2MG,IIe 5.25 Drive 2;",
+		"-;",
+`ifdef MACLCII
+		"O4,Memory,4 MB,10 MB;",
+`else
 		"O4,Memory,2 MB,10 MB;",
-		"o45,Network interface,eth0,tap0,macvlan,eth1;",
+`endif
 		"-;",
-		"P1,Machine;",
-		"P2,Video;",
-		"P4,Audio;",
-		"P5,Advanced;",
+
+		// Submenu headers go in page order
+		// Aspect ratio and scale apply immediately
+		"P2,Audio & Video;",
+		"P2-;",
+		"P2OA,Monitor,640x480,512x384;",
+`ifdef MAC_TV525
+		"P2O12,Deflicker,Strong,Mild,Off;",
+`endif
+		"P2O78,Aspect ratio,Original,Full Screen,[ARC1],[ARC2];",
+		"P2OCD,Scale,Normal,V-Integer,Narrower HV-Integer,Wider HV-Integer;",
+`ifndef MACLC_NO_MT32PI
+		"P2-;",
+		"P2-,MT32-pi;",
+		"P2OO,Use MT32-pi,Yes,No;",
+		"H1P2OQ,Synthesizer,Munt,FluidSynth;",
+		"h1P2-;",
+		"H2P2ORS,Munt ROM,MT-32 v1,MT-32 v2,CM-32L;",
+		"H3P2OTV,SoundFont,0,1,2,3,4,5,6,7;",
+		"h1P2-;",
+		"H1P2OMN,Show info,No,Yes,LCD-On,LCD-Auto;",
+		"h1P2-;",
+`endif
+
+		"P3,Apple IIe Card;",
+		"P3-;",
+		"P3RF,Warm Reset (Ctrl-Reset);",
+		"P3RG,Restart IIe (Ctrl-Cmd-Reset);",
+		"P3RH,Option Panel (Ctrl-Cmd-Esc);",
+		"P3-;",
+		"P3OP,Y-cable,Drive + joystick,Two drives;",
+		"P3OK,ROM mapping,Automatic,Runtime;",
+`ifdef USE_IIE_OVERLAY
+		"P3O9,Trial overlay,On,Off;",
+`else
+`ifndef MAC_TV525
+		"P3O9,Drive and Caps LEDs,On,Off;",
+`endif
+`endif
+
+		"P4,Advanced;",
+		"P4-;",
+		// Bit 14 retired (old Floppy writes): bump version if reusing
+		"P4F0,ROM,Load ROM;",
+		"P4-;",
+		"P4SC2,NVR,PRAM image;",
+		"P4R6,Clear PRAM and reset;",
+		"P4R5,Interrupt (NMI);",
+`ifndef MACLC_NO_CDROM
+		"P4-;",
+		"P4OI,CD-ROM drive,Enabled,Disabled;",
+`endif
+		// Ethernet defaults OFF (hangs core with old user Main)
+`ifndef MACLC_NO_ETHERNET
+		"P4-;",
+		"P4OJ,Ethernet,Off,On;",
+		"P4o45,Network interface,eth0,tap0,macvlan,eth1;",
+		"P4o03,MAC suffix,0,1,2,3,4,5,6,7,8,9,A,B,C,D,E,F;",
+`endif
+		"P4-;",
+		"P4OL,Swap Alt/Win keys,No,Yes;",
+
 		"-;",
 		"h0-,Changes pending;",
 		"R0,Apply and reset;",
-
-		"P1R5,Interrupt (NMI);",
-		"P1-;",
-		"P1R6,Clear PRAM and reset;",
-
-		// Aspect ratio and scale only steer the scaler, so they act at once.
-		"P2OA,Monitor,640x480 VGA,512x384 12in;",
-		"P2O78,Aspect ratio,Original,Full Screen,[ARC1],[ARC2];",
-		"P2OCD,Scale,Normal,V-Integer,Narrower HV-Integer,Wider HV-Integer;",
-
-		"P4-,MT32-pi;",
-		"P4OO,Use MT32-pi,Yes,No;",
-		"H1P4OQ,Synthesizer,Munt,FluidSynth;",
-		"h1P4-;",
-		"H2P4ORS,Munt ROM,MT-32 v1,MT-32 v2,CM-32L;",
-		"H3P4OTV,SoundFont,0,1,2,3,4,5,6,7;",
-		"h1P4-;",
-		"H1P4OMN,Show info,No,Yes,LCD-On,LCD-Auto;",
-		"h1P4-;",
-
-		"P5SC2,NVR,PRAM image;",
-		"P5-;",
-		// Floppy writes default OFF and must stay that way: the ROM's write
-		// primitive polls the IWM handshake in an UNBOUNDED loop, so a write
-		// bug hangs the machine. A read-only mount stays write-protected
-		// whatever this says (flp_int_wp below).
-		"P5OE,Floppy writes,Off,On;",
-		"P5OI,CD-ROM drive,Enabled,Disabled;",
-		"P5-;",
-		// Ethernet defaults OFF: with an older ethernet Main a card-ON boot
-		// hangs. ena_osd below is the matching un-inverted cfg[19].
-		"P5OJ,Ethernet,Off,On;",
-		"P5o03,MAC suffix,0,1,2,3,4,5,6,7,8,9,A,B,C,D,E,F;",
+`ifndef MACLC_NO_MT32PI
 		"I,",
 		"MT32-pi: SoundFont #0,",
 		"MT32-pi: SoundFont #1,",
@@ -146,6 +205,9 @@ module emu
 		"MT32-pi: MT-32 v2,",
 		"MT32-pi: CM-32L,",
 		"MT32-pi: Unknown mode;",
+`endif
+		"JN,Button 1,Button 2;",
+		"jn,A,B;",
 		"V,v",`BUILD_DATE
 	};
 
@@ -154,11 +216,19 @@ module emu
 	wire clk_sys, clk_mem;
 	wire pll_locked;
 
+`ifdef MACLCII
+	wire clk_cpu;   // 16.25 MHz, rising with clk_sys
+	pll_lcii pll
+`else
 	pll pll
+`endif
 	(
 		.refclk(CLK_50M),
 		.outclk_0(clk_mem),
 		.outclk_1(clk_sys),
+`ifdef MACLCII
+		.outclk_2(clk_cpu),
+`endif
 		.locked(pll_locked)
 	);
 
@@ -221,7 +291,12 @@ module emu
 	reg [31:0] cfg = 0;
 	always @(posedge clk_sys) if (~n_reset) cfg <= status;
 	// Settings that wait for reset; excludes unused bits and momentary actions.
-	localparam [31:0] CFG_MASK = 32'hFDCC4410;
+	localparam [31:0] CFG_MASK = 32'hFFCC0410;
+	wire iie_two_drives = cfg[25];
+	// OSD Floppy Write Protect, a write-protect tab for the Mac floppy and the
+	// IIe drives. Folded into each drive's read-only flag, which it latches at
+	// its own mount, so it needs no reset and stays out of CFG_MASK.
+	wire floppy_lock = status[3];
 	// A PRAM image mounted from the OSD while the guest runs also waits for
 	// reset (see pram_mount_deferred in the PRAM block).
 	wire osd_pending = |((status ^ cfg) & CFG_MASK) | pram_mount_deferred;
@@ -237,17 +312,24 @@ module emu
 	// indices deliberately — every device above keeps the slot it already
 	// had, so a user's saved mounts (config/MacLC.sN) still resolve after the
 	// upgrade. Do not renumber these to "tidy up".
-	localparam VD_FLOPPY_INT = 6;      // floppy image -> hps_io slot 6
-	localparam VDNUM      = 7;         // total hps_io block devices
+	localparam VD_FLOPPY_INT = 6;      // first 3.5 floppy
+	localparam VD_SPARE   = 7;         // unused: shares bit 7 with read-only
+	localparam VD_IIE_DRIVE1 = 8;      // IIe card external 5.25 WOZ, drive 1
+	localparam VD_IIE_DRIVE2 = 9;      // IIe card external 5.25 WOZ, drive 2
+	localparam VD_FLOPPY_EXT = 10;     // second 3.5 floppy
+	localparam VDNUM      = 11;        // total hps_io block devices
 
-	// WHY VDNUM STOPS AT 7. Main notifies a mount with one word,
-	// (1 << slot) | 0x80-if-read-only, and hps_io decodes img_mounted from
-	// io_din[VDNUM-1:0] and img_readonly from io_din[7]. Past 7, bit 7 is
-	// both the read-only flag and slot 7, so every read-only mount anywhere
-	// pulses img_mounted[7]: a loader then starts on a slot with no image,
-	// Main serves zero blocks, and the write address wraps over guest RAM.
-	// Slot 8 dodges that but needs Main to send the word 16-bit. At VDNUM 7
-	// neither hazard exists and the stock Main is enough.
+	// THE MOUNT WORD. Main's generic mount notice is ONE BYTE, (1 << index)
+	// | 0x80 if read-only, so slot 8 and up truncate to 0 and hps_io takes a
+	// 0 as img_mounted[0], a false mount of SCSI ID 0. An updated Main sends
+	// slots 8 and up as a 16-bit word, which unmodified hps_io decodes. An
+	// older Main still sends the byte: slots 8 to 10 then never mount, and
+	// mounting one remounts SCSI ID 0. Slot 10 also needs a Main that reads A
+	// in the menu as 10.
+	// Bit 7 is both slot 7 and the read-only flag, so a read-only mount of
+	// any slot also raises img_mounted[7], and slot 7 itself can never be
+	// mounted writable. Slot 7 therefore stays empty (VD_SPARE, tied off).
+	// Never put a device there.
 
 	// the status register is controlled by the on screen display (OSD)
 	wire [31:0] status;
@@ -259,11 +341,23 @@ module emu
 	wire  [VDNUM-1:0] sd_wr;
 	wire  [VDNUM-1:0] sd_ack;
 	// hps_io drives [12:0] (AW=12 in WIDE mode); [7:0] serves every 512-byte
-	// consumer, [12:8] reach the CD whole-frame burst path (2352 B/txn).
+	// consumer, [12:8] reach the CD whole-frame burst path (2352 B/txn) and
+	// the IIe drives' multi-block track reads.
 	wire           [12:0] sd_buff_addr;
 	wire           [15:0] sd_buff_dout;
 	wire           [15:0] sd_buff_din[VDNUM];
 	wire                  sd_buff_wr;
+	// Blocks-1 per request. Only the IIe 5.25 drives ask for more than one
+	// (whole WOZ tracks); every other slot stays single-block.
+	wire            [5:0] sd_blk_cnt[VDNUM];
+	wire           [11:0] iie_sd_blk_cnt;
+	genvar sd_blk_g;
+	generate
+		for (sd_blk_g = 0; sd_blk_g < VDNUM; sd_blk_g = sd_blk_g + 1) begin : sd_blk
+			assign sd_blk_cnt[sd_blk_g] = sd_blk_g == VD_IIE_DRIVE1 ? iie_sd_blk_cnt[5:0] :
+			                              sd_blk_g == VD_IIE_DRIVE2 ? iie_sd_blk_cnt[11:6] : 6'd0;
+		end
+	endgenerate
 	wire  [VDNUM-1:0] img_mounted;
 	wire           [63:0] img_size;
 	wire                  img_readonly;   // valid only at the active img_mounted bit
@@ -326,7 +420,15 @@ module emu
 	wire        cd_enable  = ~cfg[18];
 	wire        ioctl_write;
 	reg         ioctl_wait = 0;
+	wire [31:0] joystick_0;
+	wire [15:0] joystick_l_analog_0;
 	wire [10:0] ps2_key;
+	// "Swap Alt/Win keys": Alt gives Option and the Windows keys Command
+	// (Mac labelling) instead of the positional PlusToo default.
+	wire [8:0]  key_sc = ps2_key[8:0];
+	wire [10:0] ps2_key_m = {ps2_key[10:9], !status[21] ? key_sc :
+	                         key_sc == 9'h011 ? 9'h11F : key_sc == 9'h111 ? 9'h127 :
+	                         key_sc == 9'h11F ? 9'h011 : key_sc == 9'h127 ? 9'h111 : key_sc};
 	wire [24:0] ps2_mouse;
 	wire        capslock;
 
@@ -362,13 +464,16 @@ module emu
 	        ? {pram_buf[{sd_buff_addr[6:0],1'b1}], pram_buf[{sd_buff_addr[6:0],1'b0}]}
 	        : 16'h0000;
 
-	reg        pram_ena;                        // a save image is mounted (size>0)
+	reg        pram_image_mounted;
+	reg        pram_ena;                        // the selected image can be saved
 	reg        pram_dirty;                      // PRAM changed since last save
 	reg        pram_rst_after;                  // pulse reset after the current save
 	reg        pram_load_pending, pram_flush_pending, pram_clr_pending;
 	reg [26:0] pram_settle;          // eager-flush settle timer (restarts on each PRAM write)
 	reg [24:0] osd_recent;           // >0 while the OSD is open and ~1 s after it closes
-	reg        old_pack, old_osd, old_mnt2, old_rstpram;
+	reg        old_pack, old_osd, old_mnt2, old_rstpram, old_n_reset;
+	reg        pram_session_started;
+	reg        pram_copy_stale;
 	reg        pram_ready;        // -> Egret: pram[] loaded (or no image / timed out)
 	reg [31:0] pram_rdy_cnt;      // ready backstop so a missing image never hangs boot
 	reg        pram_restart_after_load; // load landed after CPU release -> clean restart
@@ -385,15 +490,20 @@ module emu
 	reg  [3:0] pst;
 	reg  [8:0] pcnt;
 	reg  [6:0] rst_hold;
+	wire       pram_mount = img_mounted[VD_PRAM] && !old_mnt2;
+	wire       pram_from_menu = pram_session_started && (OSD_STATUS || osd_recent != 0);
+	wire       pram_apply = pram_mount_deferred && old_n_reset && !n_reset && !pram_force_reset;
 
 	always @(posedge clk_sys) begin
 		if (~pll_locked_s) begin
 			pst <= P_IDLE; pram_rd <= 0; pram_wr_req <= 0; pram_load_wr <= 0;
 			pram_ena <= 0; pram_dirty <= 0; pram_force_reset <= 0; pram_rst_after <= 0;
 			pram_mount_deferred <= 0; osd_recent <= 0;
+			pram_image_mounted <= 0; pram_session_started <= 0; pram_copy_stale <= 0;
 			pram_load_pending <= 0; pram_flush_pending <= 0; pram_clr_pending <= 0;
 			pram_settle <= 0;
 			old_pack <= 0; old_osd <= 0; old_mnt2 <= 0; old_rstpram <= 0; rst_hold <= 0;
+			old_n_reset <= 0;
 			pram_ready <= 0; pram_rdy_cnt <= 0;
 			pram_restart_after_load <= 0; pram_ld_wd <= 0; pram_ld_try <= 0;
 		end else begin
@@ -401,10 +511,13 @@ module emu
 			old_osd     <= OSD_STATUS;
 			old_mnt2    <= img_mounted[VD_PRAM];
 			old_rstpram <= status[6];
+			old_n_reset <= n_reset;
 			pram_load_wr <= 1'b0;                  // default low; pulsed in copy/clear
+			if (n_reset && pram_ready) pram_session_started <= 1'b1;
 
 			// PRAM SD-read capture (only while HPS services our slot)
-			if (pram_ack && sd_buff_wr && sd_buff_addr < 8'd128) begin
+			if ((pst == P_LD_RD || pst == P_LD_DAT) &&
+			    pram_ack && sd_buff_wr && sd_buff_addr < 8'd128) begin
 				pram_buf[{sd_buff_addr[6:0],1'b0}] <= sd_buff_dout[7:0];
 				pram_buf[{sd_buff_addr[6:0],1'b1}] <= sd_buff_dout[15:8];
 			end
@@ -412,48 +525,27 @@ module emu
 			// firmware PRAM writes mark the image dirty
 			if (pram_wr_stb) pram_dirty <= 1'b1;
 
-			// event latches
-			// A mount made from the OSD while the guest is running (pram_ready
-			// already up) is a machine setting like Memory or Monitor: it waits
-			// for Apply and reset instead of restarting the Mac on the spot.
-			// The LOAD waits too, not just the restart: after the boot-copy the
-			// Egret mirrors every guest PRAM write into pram[], so a loaded
-			// image would pick up the old session's writes (and the eager
-			// flush would save them into the new file) before Apply. pram_ena
-			// stays low meanwhile so nothing is flushed into the new file.
-			// Main hides the OSD BEFORE it mounts the picked image (menu.cpp
-			// MENU_GENERIC_IMAGE_SELECTED: MenuHide, then the mount), so an OSD
-			// pick shows up with OSD_STATUS already low. osd_recent bridges
-			// that: it holds for ~1 s (32.5 MHz clk_sys) after the OSD closes.
-			// Core-start autoloads arrive with the OSD long closed and keep the
-			// old path (load now; a late one restarts via
-			// pram_restart_after_load).
+			// Main closes the menu before reporting a file selection.
 			if (OSD_STATUS)          osd_recent <= 25'd32_500_000;
 			else if (osd_recent != 0) osd_recent <= osd_recent - 1'b1;
 
-			if (img_mounted[VD_PRAM] && !old_mnt2) begin
+			if (pram_mount) begin
+				pram_image_mounted <= img_size != 0;
+				pram_ena <= 1'b0;
+				pram_flush_pending <= 1'b0;
+				pram_mount_deferred <= img_size != 0 && pram_from_menu;
+				pram_load_pending <= img_size != 0 && !pram_from_menu;
+				if (pst == P_LD_CPY) pram_copy_stale <= 1'b1;
+				else if (img_size == 0 || pram_from_menu) pram_ready <= 1'b1;
+			end else if (pram_apply) begin
+				// Hold the Egret boot-copy even if the PRAM port is still busy.
 				pram_mount_deferred <= 1'b0;
-				if (img_size != 0 && pram_ready && (OSD_STATUS || osd_recent != 0)) begin
-					pram_ena <= 1'b0;
-					pram_mount_deferred <= 1'b1;
-				end else begin
-					pram_ena <= (img_size != 0);
-					if (img_size != 0) pram_load_pending <= 1'b1;  // load runs -> P_LD_CPY sets pram_ready
-					else               pram_ready        <= 1'b1;  // no image: release the boot-copy now
-				end
-			end
-			// Apply (or any reset): run the deferred load while the 68k is held.
-			// Dropping pram_ready makes the Egret's boot-copy wait for it, and
-			// since the load then lands before the CPU runs, P_LD_DAT sees
-			// pram_ready low and does not add a second restart.
-			else if (pram_mount_deferred && !n_reset) begin
-				pram_mount_deferred <= 1'b0;
-				pram_ena <= 1'b1;
 				pram_ready <= 1'b0;
 				pram_rdy_cnt <= 0;
 				pram_load_pending <= 1'b1;
+			end else if (OSD_STATUS && !old_osd && pram_dirty && pram_ena) begin
+				pram_flush_pending <= 1'b1;
 			end
-			if (OSD_STATUS && !old_osd && pram_dirty && pram_ena) pram_flush_pending <= 1'b1;
 			// ── EAGER NVRAM PERSISTENCE (2026-08-19 user directive) ─────────
 			// Flush PRAM to SD whenever it has changed and the writes have
 			// settled (~2-4 s), instead of only on OSD-open. Rationale: the
@@ -469,7 +561,7 @@ module emu
 			else if (pram_settle > 27'd1)   pram_settle <= pram_settle - 1'b1;
 			else if (pram_settle == 27'd1) begin
 				pram_settle <= 27'd0;
-				if (pram_dirty && pram_ena) pram_flush_pending <= 1'b1;
+				if (!pram_mount && pram_dirty && pram_ena) pram_flush_pending <= 1'b1;
 			end
 			if (status[6] && !old_rstpram) pram_clr_pending <= 1'b1;
 
@@ -498,14 +590,25 @@ module emu
 				else rst_hold <= rst_hold - 1'b1;
 			end
 
-			case (pst)
+			// Main switches the backing file on a mount. Drop obsolete SD
+			// requests, but finish any local copy so PRAM stays coherent.
+			if (pram_mount && pst != P_LD_CPY && pst != P_CLR && pst != P_RST) begin
+				pram_rd <= 0;
+				pram_wr_req <= 0;
+				pram_rst_after <= 0;
+				pst <= pram_rst_after ? P_RST : P_IDLE;
+			end else case (pst)
 			P_IDLE: begin
-				if (pram_clr_pending) begin
+				if (pram_clr_pending && !pram_ack) begin
 					pram_clr_pending <= 0; pcnt <= 0; pst <= P_CLR;
-				end else if (pram_load_pending) begin
+					pram_mount_deferred <= 0;
+					pram_load_pending <= 0;
+					pram_flush_pending <= 0;
+					pram_ena <= pram_image_mounted;
+				end else if (pram_load_pending && !pram_ack) begin
 					pram_load_pending <= 0; pram_rd <= 1'b1;
 					pram_ld_wd <= 0; pram_ld_try <= 0; pst <= P_LD_RD;
-				end else if (pram_flush_pending) begin
+				end else if (pram_flush_pending && pram_ena && !pram_ack) begin
 					pram_flush_pending <= 0; pram_rst_after <= 0; pcnt <= 0; pst <= P_FILL;
 				end
 			end
@@ -537,6 +640,7 @@ module emu
 					// so the machine comes up ON the loaded PRAM (automates the
 					// old manual mount-then-reset ritual).
 					pram_restart_after_load <= pram_ready;
+					pram_copy_stale <= 1'b0;
 					pst <= P_LD_CPY;
 				end
 				else if (pram_ld_wd == PRAM_LD_WD_MAX) begin
@@ -548,9 +652,14 @@ module emu
 				pram_load_addr <= pcnt[7:0];
 				pram_load_data <= pram_buf[pcnt[7:0]];
 				if (pcnt == 9'd255) begin
-					pram_dirty <= 0; pram_ena <= 1; pram_ready <= 1'b1;
-					if (pram_restart_after_load) begin pram_restart_after_load <= 0; pst <= P_RST; end
-					else pst <= P_IDLE;
+					pst <= P_IDLE;
+					if (!pram_copy_stale && !pram_mount) begin
+						pram_dirty <= 0; pram_ena <= 1; pram_ready <= 1'b1;
+						if (pram_restart_after_load && !pram_clr_pending) pst <= P_RST;
+					end else if (!pram_load_pending && !pram_apply &&
+					             (!pram_mount || img_size == 0 || pram_from_menu)) begin
+						pram_ready <= 1'b1;
+					end
 				end
 				else pcnt <= pcnt + 1'b1;
 			end
@@ -572,18 +681,19 @@ module emu
 				else pst <= P_IDLE;
 			end
 
-			// ---- Reset PRAM & Core ----
+			// ---- Clear PRAM and reset ----
 			P_CLR: begin                                   // zero Egret pram[] + pram_buf
 				pram_load_wr   <= 1'b1;
 				pram_load_addr <= pcnt[7:0];
 				pram_load_data <= 8'h00;
 				pram_buf[pcnt[7:0]] <= 8'h00;
 				if (pcnt == 9'd255) begin
-					if (pram_ena) begin pram_rst_after <= 1; pst <= P_SV_WR; end
+					if (pram_ena && !pram_mount) begin pram_rst_after <= 1; pst <= P_SV_WR; end
 					else pst <= P_RST;
 				end else pcnt <= pcnt + 1'b1;
 			end
 			P_RST: begin
+				pram_ready <= 1'b1;
 				pram_force_reset <= 1'b1; rst_hold <= 7'd127; pst <= P_IDLE;
 			end
 			default: pst <= P_IDLE;
@@ -599,14 +709,15 @@ module emu
 		.buttons(buttons),
 		.status(status),
 		// Menumask: 0 = no pending changes; 1 = MT32-pi off; 2 = Munt ROM
-		// hidden (off or FluidSynth); 3 = SoundFont hidden (off or Munt).
-		.status_menumask({12'd0, status[24] | ~status[26], status[24] | status[26], status[24], osd_pending}),
+		// hidden (off or FluidSynth); 3 = SoundFont hidden (off or Munt); 4 = drive 2 hidden.
+		.status_menumask({11'd0, ~iie_two_drives, status[24] | ~status[26], status[24] | status[26], status[24], osd_pending}),
 
 		// MT32-pi "Show Info = Yes" OSD popup (CONF_STR "I," strings, 1-based)
 		.info_req(mt32_info_req),
 		.info({4'd0, mt32_info_disp}),
 
 		.sd_lba(sd_lba),
+		.sd_blk_cnt(sd_blk_cnt),
 		.sd_rd(sd_rd),
 		.sd_wr(sd_wr),
 		.sd_ack(sd_ack),
@@ -629,6 +740,8 @@ module emu
 
 		.TIMESTAMP(TIMESTAMP),
 
+		.joystick_0(joystick_0),
+		.joystick_l_analog_0(joystick_l_analog_0),
 		.ps2_key(ps2_key),
 		.ps2_kbd_led_use(3'b001),
 		.ps2_kbd_led_status({2'b00, capslock}),
@@ -641,35 +754,219 @@ module emu
 		.uart_mode(uart_mode)
 	);
 
-	assign CLK_VIDEO = clk_vid;
-	assign CE_PIXEL  = v8_ce_pix;   // constant 1 now (pix_ce tied high below)
-
-	// Video Output — V8 video with the MT32-pi LCD overlay composited on the
-	// FINAL VGA_R/G/B (works in the release HUD-off fit). ao486 convention:
-	// inside the LCD box the video dims to the low 6 bits and the white text
-	// pixel is OR'd into the top 2 bits. mt32_lcd_en/pix are generated on
-	// clk_vid inside sys/mt32pi.sv — same domain as this mux.
+	// Video Output — V8 video, then the MT32-pi LCD overlay (ao486
+	// convention: inside the LCD box the video dims to the low 6 bits and the
+	// white text pixel is OR'd into the top 2 bits; mt32_lcd_en/pix are on
+	// clk_vid inside sys/mt32pi.sv), then the debug HUD, then the IIe status
+	// overlay. The result (native_rgb) goes out directly or through the 480i
+	// pipeline.
+`ifndef MACLC_NO_MT32PI
 	wire       mt32_lcd   = mt32_lcd_en & mt32_lcd_on;
 	wire [7:0] mt32_vga_r = mt32_lcd ? {{2{mt32_lcd_pix}}, v8_vga_r[7:2]} : v8_vga_r;
 	wire [7:0] mt32_vga_g = mt32_lcd ? {{2{mt32_lcd_pix}}, v8_vga_g[7:2]} : v8_vga_g;
 	wire [7:0] mt32_vga_b = mt32_lcd ? {{2{mt32_lcd_pix}}, v8_vga_b[7:2]} : v8_vga_b;
+`else
+	wire [7:0] mt32_vga_r = v8_vga_r;
+	wire [7:0] mt32_vga_g = v8_vga_g;
+	wire [7:0] mt32_vga_b = v8_vga_b;
+`endif
 `ifdef USE_DBG_HUD
 	// Debug HUD (see the USE_DBG_HUD block near the probe deck): binary
 	// pixel-strip overlay, BOTTOM-left corner, video-only (input untouched).
 	// HUD keeps precedence over the MT32-pi overlay when enabled.
-	assign VGA_R  = hud_on_q ? hud_px : mt32_vga_r;
-	assign VGA_G  = hud_on_q ? hud_px : mt32_vga_g;
-	assign VGA_B  = hud_on_q ? hud_px : mt32_vga_b;
+	wire [7:0] hud_vga_r = hud_on_q ? hud_px : mt32_vga_r;
+	wire [7:0] hud_vga_g = hud_on_q ? hud_px : mt32_vga_g;
+	wire [7:0] hud_vga_b = hud_on_q ? hud_px : mt32_vga_b;
 `else
-	assign VGA_R  = mt32_vga_r;
-	assign VGA_G  = mt32_vga_g;
-	assign VGA_B  = mt32_vga_b;
+	wire [7:0] hud_vga_r = mt32_vga_r;
+	wire [7:0] hud_vga_g = mt32_vga_g;
+	wire [7:0] hud_vga_b = mt32_vga_b;
 `endif
-	assign VGA_DE = v8_de;
-	assign VGA_VS = v8_vsync;
-	assign VGA_HS = v8_hsync;
-	assign VGA_F1 = 0;
-	assign VGA_SL = 0;
+
+    wire [23:0] native_rgb;
+    wire [1:0] iie_motor, iie_activity;
+    wire iie_display;
+`ifdef USE_IIE_OVERLAY
+    iie_status_overlay iie_status (
+        .clk_sys(clk_sys), .clk_vid(clk_vid), .reset(!pll_locked),
+        .enable_sys(!status[9]),
+        .ce_pixel(v8_ce_pix), .de(v8_de), .vblank(v8_vblank), .status_sys(iie_debug_status),
+        .pvia_sys({pvia_ram_config_out, pvia_video_config}),
+        .drive_sys(iie_drive_debug), .scan_sys(iie_scan_debug),
+        .red_in(hud_vga_r), .green_in(hud_vga_g), .blue_in(hud_vga_b),
+        .red_out(native_rgb[23:16]), .green_out(native_rgb[15:8]), .blue_out(native_rgb[7:0])
+    );
+`elsif MAC_TV525
+    assign native_rgb = {hud_vga_r, hud_vga_g, hud_vga_b};
+`else
+    iie_led_overlay iie_leds (
+        .clk_sys(clk_sys), .clk_vid(clk_vid), .reset_sys(!pll_locked_s),
+        .enable(!status[9]), .motor(iie_motor), .activity(iie_activity), .capslock(capslock),
+        .ce_pixel(v8_ce_pix), .de(v8_de), .vblank(v8_vblank), .iie_mode(iie_display),
+        .rgb_in({hud_vga_r, hud_vga_g, hud_vga_b}), .rgb_out(native_rgb)
+    );
+`endif
+
+    // ---- DDR3 PORT --------------------------------------------------------
+    // Up to three clients share DDRAM on clk_mem through two tv_ddr_arbiter
+    // stages: the 480i frame store (MAC_TV525) and the framebuffer
+    // (rtl/vram_ddr3.sv, absent with `VRAM_BRAM) meet first; Ethernet joins
+    // at the second stage. An absent client is tied idle, so its arbiter
+    // port never asks and synthesis prunes the rest.
+    wire [28:0] vram_ddr_address;
+    wire  [7:0] vram_ddr_burstcount, vram_ddr_byteenable;
+    wire [63:0] vram_ddr_writedata, vram_ddr_readdata;
+    wire        vram_ddr_read, vram_ddr_write;
+    wire        vram_ddr_waitrequest, vram_ddr_readdatavalid;
+`ifdef VRAM_BRAM
+    assign vram_ddr_address = 0;
+    assign vram_ddr_burstcount = 0;
+    assign vram_ddr_byteenable = 0;
+    assign vram_ddr_writedata = 0;
+    assign vram_ddr_read = 0;
+    assign vram_ddr_write = 0;
+`endif
+
+    wire [28:0] tv_ddr_address;
+    wire  [7:0] tv_ddr_burstcount, tv_ddr_byteenable;
+    wire [63:0] tv_ddr_writedata, tv_ddr_readdata;
+    wire        tv_ddr_read, tv_ddr_write, tv_ddr_waitrequest, tv_ddr_readdatavalid;
+    reg tv_mem_reset_meta = 1'b1, tv_mem_reset = 1'b1;
+    always @(posedge clk_mem) begin
+        tv_mem_reset_meta <= !pll_locked;
+        tv_mem_reset <= tv_mem_reset_meta;
+    end
+
+`ifdef MAC_TV525
+    wire clk_tv525, tv_pll_locked;
+    wire [23:0] tv_rgb;
+    wire tv_hs, tv_vs, tv_de, tv_field;
+    wire [1:0] tv_filter_mode = status[2:1] == 2'd0 ? 2'd2 :
+                                status[2:1] == 2'd1 ? 2'd1 :
+                                status[2:1] == 2'd2 ? 2'd0 : 2'd2;
+    (* altera_attribute="-name SYNCHRONIZER_IDENTIFICATION FORCED_IF_ASYNCHRONOUS", preserve, dont_merge *) reg [1:0] tv_filter_meta=2, tv_filter_sync=2;
+    always @(posedge clk_vid) begin
+        tv_filter_meta <= tv_filter_mode;
+        tv_filter_sync <= tv_filter_meta;
+    end
+    pll_tv tv525_pll (
+        .refclk(CLK_50M), .rst(1'b0), .outclk_0(clk_tv525), .locked(tv_pll_locked)
+    );
+    reg [1:0] tv_reset_pipe = 2'b11;
+    always @(posedge clk_tv525 or negedge tv_pll_locked) begin
+        if (!tv_pll_locked) tv_reset_pipe <= 2'b11;
+        else tv_reset_pipe <= {tv_reset_pipe[0], 1'b0};
+    end
+    // DDR commands drain across guest reset; only native capture is invalidated.
+    tv525_pipeline #(.FILTER_ENABLE(1)) crt_tv (
+        .clk_source(clk_vid), .source_reset(vidrst_s), .source_ce(v8_ce_pix),
+        .source_de(v8_de), .source_line(v8_native_line), .source_frame(v8_native_frame),
+        .source_width(v8_native_width), .source_height(v8_native_height),
+        .source_rgb(native_rgb), .filter_mode(tv_filter_sync),
+        .clk_mem(clk_mem), .inhibit(tv_mem_reset),
+        .clk_tv(clk_tv525), .reset_tv(tv_reset_pipe[1]),
+        .rgb(tv_rgb), .hs(tv_hs), .vs(tv_vs), .de(tv_de), .field_id(tv_field), .csync_n(),
+        .address(tv_ddr_address), .burstcount(tv_ddr_burstcount), .writedata(tv_ddr_writedata),
+        .byteenable(tv_ddr_byteenable), .read(tv_ddr_read), .write(tv_ddr_write),
+        .waitrequest(tv_ddr_waitrequest), .readdatavalid(tv_ddr_readdatavalid), .readdata(tv_ddr_readdata),
+        .published(), .dropped(), .repeated(), .overflows(), .underruns()
+    );
+    assign CLK_VIDEO = clk_tv525;
+    assign CE_PIXEL = 1'b1;
+    assign {VGA_R, VGA_G, VGA_B} = tv_rgb;
+    assign VGA_DE = tv_de;
+    assign VGA_VS = tv_vs;
+    assign VGA_HS = tv_hs;
+    assign VGA_F1 = tv_field;
+`else
+    assign tv_ddr_address = 0;
+    assign tv_ddr_burstcount = 0;
+    assign tv_ddr_byteenable = 0;
+    assign tv_ddr_writedata = 0;
+    assign tv_ddr_read = 0;
+    assign tv_ddr_write = 0;
+    assign CLK_VIDEO = clk_vid;
+    assign CE_PIXEL = v8_ce_pix;
+    assign {VGA_R, VGA_G, VGA_B} = native_rgb;
+    assign VGA_DE = v8_de;
+    assign VGA_VS = v8_vsync;
+    assign VGA_HS = v8_hsync;
+    assign VGA_F1 = 0;
+`endif
+    assign VGA_SL = 0;
+
+    // Stage 1: frame store on port a (the one inhibit drains), framebuffer
+    // on port b. Grants alternate when both ask; a burst keeps the port to
+    // its last beat.
+    wire [28:0] video_ddr_address;
+    wire  [7:0] video_ddr_burstcount, video_ddr_byteenable;
+    wire [63:0] video_ddr_writedata, video_ddr_readdata;
+    wire        video_ddr_read, video_ddr_write;
+    wire        video_ddr_waitrequest, video_ddr_readdatavalid;
+    tv_ddr_arbiter #(.DW(64), .AW(29)) video_ddr_arb (
+        .clk(clk_mem), .inhibit(tv_mem_reset),
+        .a_address(tv_ddr_address), .a_burstcount(tv_ddr_burstcount),
+        .a_writedata(tv_ddr_writedata), .a_byteenable(tv_ddr_byteenable),
+        .a_read(tv_ddr_read), .a_write(tv_ddr_write),
+        .a_waitrequest(tv_ddr_waitrequest), .a_readdatavalid(tv_ddr_readdatavalid),
+        .a_readdata(tv_ddr_readdata),
+        .b_address(vram_ddr_address), .b_burstcount(vram_ddr_burstcount),
+        .b_writedata(vram_ddr_writedata), .b_byteenable(vram_ddr_byteenable),
+        .b_read(vram_ddr_read), .b_write(vram_ddr_write),
+        .b_waitrequest(vram_ddr_waitrequest), .b_readdatavalid(vram_ddr_readdatavalid),
+        .b_readdata(vram_ddr_readdata),
+        .address(video_ddr_address), .burstcount(video_ddr_burstcount),
+        .writedata(video_ddr_writedata), .byteenable(video_ddr_byteenable),
+        .read(video_ddr_read), .write(video_ddr_write),
+        .waitrequest(video_ddr_waitrequest), .readdatavalid(video_ddr_readdatavalid),
+        .readdata(video_ddr_readdata)
+    );
+
+    // Stage 2: Ethernet on port a, video on port b. The mailbox runs in
+    // clk_sys, so its one-beat commands cross to clk_mem in tv_ddram_cdc.
+    wire [28:0] pds_ddr_address;
+    wire [63:0] pds_ddr_writedata, pds_ddr_readdata;
+    wire  [7:0] pds_ddr_byteenable;
+    wire        pds_ddr_read, pds_ddr_write, pds_ddr_waitrequest, pds_ddr_readdatavalid;
+    wire [63:0] pds_mem_rdata;
+    wire        pds_mem_busy, pds_mem_rvalid;
+`ifndef MACLC_NO_ETHERNET
+    tv_ddram_cdc pds_bridge (
+        .clk_source(clk_sys), .reset_source(~pll_locked_s | RESET), .clk_mem(clk_mem),
+        .source_address(pds_mem_addr), .source_writedata(pds_mem_wdata), .source_byteenable(pds_mem_be),
+        .source_read(pds_mem_rd), .source_write(pds_mem_we), .source_waitrequest(pds_mem_busy),
+        .source_readdatavalid(pds_mem_rvalid), .source_readdata(pds_mem_rdata),
+        .address(pds_ddr_address), .writedata(pds_ddr_writedata), .byteenable(pds_ddr_byteenable),
+        .read(pds_ddr_read), .write(pds_ddr_write), .waitrequest(pds_ddr_waitrequest),
+        .readdatavalid(pds_ddr_readdatavalid), .readdata(pds_ddr_readdata)
+    );
+`else
+    assign pds_ddr_address = 0;
+    assign pds_ddr_writedata = 0;
+    assign pds_ddr_byteenable = 0;
+    assign pds_ddr_read = 0;
+    assign pds_ddr_write = 0;
+    assign pds_mem_rdata = 0;
+    assign pds_mem_busy = 1'b1;
+    assign pds_mem_rvalid = 1'b0;
+`endif
+    tv_ddr_arbiter #(.DW(64), .AW(29)) ddr_arb (
+        .clk(clk_mem), .inhibit(1'b0),
+        .a_address(pds_ddr_address), .a_burstcount(8'd1),
+        .a_writedata(pds_ddr_writedata), .a_byteenable(pds_ddr_byteenable),
+        .a_read(pds_ddr_read), .a_write(pds_ddr_write),
+        .a_waitrequest(pds_ddr_waitrequest), .a_readdatavalid(pds_ddr_readdatavalid),
+        .a_readdata(pds_ddr_readdata),
+        .b_address(video_ddr_address), .b_burstcount(video_ddr_burstcount),
+        .b_writedata(video_ddr_writedata), .b_byteenable(video_ddr_byteenable),
+        .b_read(video_ddr_read), .b_write(video_ddr_write),
+        .b_waitrequest(video_ddr_waitrequest), .b_readdatavalid(video_ddr_readdatavalid),
+        .b_readdata(video_ddr_readdata),
+        .address(DDRAM_ADDR), .burstcount(DDRAM_BURSTCNT), .writedata(DDRAM_DIN),
+        .byteenable(DDRAM_BE), .read(DDRAM_RD), .write(DDRAM_WE),
+        .waitrequest(DDRAM_BUSY), .readdatavalid(DDRAM_DOUT_READY), .readdata(DDRAM_DOUT)
+    );
+    assign DDRAM_CLK = clk_mem;
 
 	// ------------------------------------------------------------------------
 	// Dedicated pixel clock (pll_video) — true per-monitor scanout rates.
@@ -718,10 +1015,12 @@ module emu
 		.reconfig_from_pll(reconfig_from_pll)
 	);
 
+	wire v8_iie_video;  // IIe 560x384 display mode, assigned at the PseudoVIA wiring below
 	// C0 counter value per monitor: {[22:18] counter#=0, [17] odd-div,
 	// [16] bypass, [15:8] high count, [7:0] low count} — layout per
 	// sys/pll_cfg/altera_pll_reconfig_core.v:557-569.
-	wire [31:0] pix_c0 = (v8_monitor_id == 4'h2) ? 32'h00021716 :  // /45 = 15.664 MHz
+	wire [31:0] pix_c0 = (v8_monitor_id == 4'h2 && v8_iie_video) ? 32'h00021514 :  // /41 = 17.192 MHz, IIe 560x384 on 12" RGB
+	                     (v8_monitor_id == 4'h2) ? 32'h00021716 :  // /45 = 15.664 MHz
 	                     (v8_monitor_id == 4'h1) ? 32'h00000606 :  // /12 = 58.742 MHz
 	                                               32'h00000E0E;   // /28 = 25.175 MHz
 	// Reconfig QUIET WINDOW (2026-08-08, the "out of range / V-80 on this
@@ -837,8 +1136,15 @@ module emu
 	//   10MB = $E4  (2MB board + 4MB + 4MB SIMMs => 8MB bank A)
 	// NOTE: currently only the 2MB config is validated against MAME (-ramsize 2M).
 	// The 10MB path is not yet verified — see docs and addrController_top.v.
+`ifdef MACLCII
+	// LC II: 4 MB on the board. The V8 uses 2 MB of it beside 8 MB of SIMMs.
+	wire [7:0] configRAMSize = cfg[4] ? 8'hE4 : 8'h04;
+`else
 	wire [7:0] configRAMSize = cfg[4] ? 8'hE4 : 8'h24; // 1=10MB (2MB board + 4MB+4MB SIMM), 0=2MB (board only)
+`endif
 	wire [7:0] pvia_ram_config_out;   // Active RAM config from pseudovia
+	// PseudoVIA $01 bit 0: IIe Startup sets it on display entry and clears it on exit (Startup CODE-1 $4216). Selects the V8 560x384 IIe mode.
+	assign v8_iie_video = pvia_ram_config_out[0];
 	wire       pvia_ram_configured;   // ROM has programmed V8 RAM config ($0 mirror enable)
 				  
 	// Serial Ports
@@ -851,6 +1157,10 @@ module emu
 	// V8 Video system wires
 	wire v8_hsync, v8_vsync, v8_hblank, v8_vblank, v8_de;
 	wire v8_ce_pix;
+    wire v8_native_line, v8_native_frame;
+    wire [9:0] v8_native_width;
+    assign iie_display = v8_native_width == 10'd560;
+    wire [8:0] v8_native_height;
 	wire [7:0] v8_vga_r, v8_vga_g, v8_vga_b;
 	wire [7:0] ariel_pixel_addr;
 	wire [23:0] ariel_palette_data;
@@ -900,7 +1210,7 @@ module emu
 	// path runs in the fixed 24.576 MHz CLK_AUDIO domain; the LCD-overlay
 	// raster tracker runs on clk_vid (live video inputs below) and its box is
 	// composited into the final VGA_R/G/B at the video output above.
-	// Audio page settings (cfg[31:24]) apply on reset. "Show info"
+	// MT32-pi settings (cfg[31:24]) apply on reset. "Show info"
 	// (cfg[23:22]) selects the readout: 1=Yes → framework OSD info popup,
 	// 2/3=LCD-On/LCD-Auto → LCD overlay.
 	wire [15:0] mt32_i2s_l, mt32_i2s_r;
@@ -913,6 +1223,7 @@ module emu
 	wire  [7:0] mt32_mode, mt32_rom, mt32_sf;
 	wire        mt32_newmode;
 	wire        mt32_lcd_en, mt32_lcd_pix, mt32_lcd_update;
+`ifndef MACLC_NO_MT32PI
 	mt32pi mt32pi
 	(
 		.CLK_AUDIO(CLK_AUDIO),
@@ -939,6 +1250,21 @@ module emu
 		.mt32_lcd_pix(mt32_lcd_pix),
 		.mt32_lcd_update(mt32_lcd_update)
 	);
+`else
+	// MACLC_NO_MT32PI: no Pi; the user port idles (USER_OUT above), the
+	// MIDI-in line idles high and the synth return is silent.
+	assign mt32_midi_rx = 1'b1;
+	assign mt32_i2s_l = 16'd0;
+	assign mt32_i2s_r = 16'd0;
+	assign mt32_available = 1'b0;
+	assign mt32_mode = 8'd0;
+	assign mt32_rom = 8'd0;
+	assign mt32_sf = 8'd0;
+	assign mt32_newmode = 1'b0;
+	assign mt32_lcd_en = 1'b0;
+	assign mt32_lcd_pix = 1'b0;
+	assign mt32_lcd_update = 1'b0;
+`endif
 
 	// "Show Info = Yes": on a Pi-acknowledged mode change (mt32_newmode
 	// toggles), flash the mode name via the framework info popup (hps_io
@@ -1011,11 +1337,22 @@ module emu
 	// RAM/ROM
 	wire _romOE;
 	wire _ramOE, _ramWE;
+
+	// Experimental diagnostic card; backend survives warm Mac reset.
+	wire iie_card_claim_raw;
+	wire iie_card_claim = iie_card_claim_raw && !_cpuAS && cpuFC != 3'b111;
+	wire iie_card_dtack_n;
+	wire iie_card_error;
+	wire [15:0] iie_card_read_data;
+	wire iie_rom_oe_raw, iie_ram_oe_raw, iie_ram_we_raw;
+	assign _romOE = iie_rom_oe_raw || iie_card_claim;
+	assign _ramOE = iie_ram_oe_raw || iie_card_claim;
+	assign _ramWE = iie_ram_we_raw || iie_card_claim;
 	wire _memoryUDS, _memoryLDS;
 	wire dioBusControl;
 	wire cpuBusControl;
 	wire flp_guard;
-	wire [22:0] memoryAddr;  // 23-bit SDRAM word address from address controller
+	wire [23:0] memoryAddr;  // SDRAM word address from address controller
 	wire [15:0] memoryDataOut;
 	wire memoryLatch;
 	// peripherals
@@ -1177,6 +1514,7 @@ module emu
 	wire        pds_eth_req, pds_eth_we, pds_eth_ack;
 	wire [23:0] pds_eth_addr;
 	wire [15:0] pds_eth_din, pds_eth_dout;
+`ifndef MACLC_NO_ETHERNET
 	pds_enet pds_enet (
 		.clk_sys   (clk_sys),
 		.rst_core  (~pll_locked_s | RESET),
@@ -1210,13 +1548,36 @@ module emu
 		.mem_we    (pds_mem_we),
 		.mem_wdata (pds_mem_wdata),
 		.mem_be    (pds_mem_be),
-		.mem_rdata (DDRAM_DOUT),
-		.mem_rvalid(DDRAM_DOUT_READY),
-		.mem_busy  (DDRAM_BUSY)
+		.mem_rdata (pds_mem_rdata),
+		.mem_rvalid(pds_mem_rvalid),
+		.mem_busy  (pds_mem_busy)
 	);
+`else
+	// MACLC_NO_ETHERNET: slot $E stays open bus; no DMA, no mailbox.
+	assign pds_card_sel = 1'b0;
+	assign pds_card_ack = 1'b0;
+	assign pds_irq = 1'b0;
+	assign pds_dout = 16'hFFFF;
+	assign pds_dbg_present = 1'b0;
+	assign pds_dbg_cmdq = 1'b0;
+	assign pds_dbg_wd = 1'b0;
+	assign pds_dbg_kind = 4'd0;
+	assign pds_dbg_rdata = 16'd0;
+	assign pds_eth_req = 1'b0;
+	assign pds_eth_we = 1'b0;
+	assign pds_eth_addr = 24'd0;
+	assign pds_eth_din = 16'd0;
+	assign pds_mem_addr = 29'd0;
+	assign pds_mem_burst = 8'd0;
+	assign pds_mem_rd = 1'b0;
+	assign pds_mem_we = 1'b0;
+	assign pds_mem_wdata = 64'd0;
+	assign pds_mem_be = 8'd0;
+`endif
 
-	assign      _cpuVPA = fc7_iack ? 1'b0 : ((fc7_berr || slot_space || pds_card_sel) ? 1'b1 : ~(!_cpuAS && cpuAddr[23:21] == 3'b111 && !selectVRAM && !selectSCSIDMA));
+	assign      _cpuVPA = fc7_iack ? 1'b0 : ((fc7_berr || slot_space || pds_card_sel || iie_card_claim) ? 1'b1 : ~(!_cpuAS && cpuAddr[23:21] == 3'b111 && !selectVRAM && !selectSCSIDMA));
 	assign      _cpuDTACK = fc7_berr ? 1'b1 :
+	                        iie_card_claim ? (iie_card_error ? 1'b1 : iie_card_dtack_n) :
 	                        icache_hit ? 1'b0 :        // fetch-cache hit answers now
 	                        pds_card_sel ? ~pds_card_ack :
 	                        (slot_space && !_cpuAS) ? 1'b0 :
@@ -1345,6 +1706,11 @@ module emu
 	wire        icache_hit;
 	wire [15:0] icache_data;
 	wire        icache_hit_now;   // per-access request-suppression verdict
+`ifdef MACLCII
+	assign icache_hit     = 1'b0;
+	assign icache_data    = 16'hFFFF;
+	assign icache_hit_now = 1'b0;
+`else
 	fetch_cache #(.LOG2_WORDS(9)) icache (
 		.clk        ( clk_sys ),
 		.reset      ( ~_cpuReset ),
@@ -1361,13 +1727,14 @@ module emu
 		.as_n       ( _cpuAS ),
 		.rw         ( _cpuRW ),
 		.fc         ( cpuFC ),
-		.cacheable  ( selectRAM || selectROM ),
-		.snoopable  ( selectRAM ),
+		.cacheable  ( !iie_card_claim && (selectRAM || selectROM) ),
+		.snoopable  ( !iie_card_claim && selectRAM ),
 		.mem_din    ( dataControllerDataOut ),
 		.hit        ( icache_hit ),
 		.hit_data   ( icache_data ),
 		.hit_now    ( icache_hit_now )
 	);
+`endif
 
 	// ─────────────────────────────────────────────────────────────────────────
 	// SCSI / peripheral read-path fit-stabilization (Layer 1 — the structural fix).
@@ -1400,8 +1767,17 @@ module emu
 	                       (cpuAddr[23:21] == 3'b111) && !selectVRAM && !selectSCSIDMA;
 	reg [15:0] periph_din_reg;
 	always @(posedge clk_sys) periph_din_reg <= dataControllerDataOut;
-	wire [15:0] cpu_din_muxed = pds_card_sel   ? pds_dout :
-	                            slot_space     ? 16'hFFFF :
+	// Empty slot space reads $FFFF. On the LC II it also holds the IIe card's
+	// declaration ROM.
+`ifdef MACLCII
+	wire [15:0] slot_dout;
+	iie_declrom iie_declrom ( .clk( clk_sys ), .address( cpuAddr ), .data( slot_dout ) );
+`else
+	wire [15:0] slot_dout = 16'hFFFF;
+`endif
+	wire [15:0] cpu_din_muxed = iie_card_claim ? iie_card_read_data :
+	                            pds_card_sel   ? pds_dout :
+	                            slot_space     ? slot_dout :
 	                            icache_hit     ? icache_data :
 	                            vpa_periph_read ? periph_din_reg :
 	                                              dataControllerDataOut;
@@ -1418,12 +1794,67 @@ module emu
 	end
 `endif
 
+`ifdef MACLCII
+`ifndef MACLCII_TG68K
+	// RAM and ROM only: never I/O, VRAM, slot space, the IIe card or the
+	// ROM's boot overlay at $0. The CPU sees this as CIIN.
+	wire cpu_cacheable = (selectRAM || selectROM) && !memoryOverlayOn &&
+	                     !pds_card_sel && !iie_card_claim && !slot_space && cpuFC != 3'b111;
+	wire cpu_phi2_due;
+	wire clk16_hold = cpu_en_n != cpu_phi2_due;
+
+	// Bender's 68030 (rtl/cpu/mc68030) on clk_cpu, half of clk_sys.
+	mc68030_lcii cpu030 (
+		.clk        ( clk_sys ),
+		.clk_cpu    ( clk_cpu ),
+		.reset      ( !_cpuReset ),
+		.phi1       ( cpu_en_p ),
+		.phi2       ( cpu_en_n ),
+		.phi2_due   ( cpu_phi2_due ),
+		.addr       ( tg68_a ),
+		.fc         ( { tg68_fc2, tg68_fc1, tg68_fc0 } ),
+		.as_n       ( tg68_as_n ),
+		.uds_n      ( tg68_uds_n ),
+		.lds_n      ( tg68_lds_n ),
+		.rw_n       ( tg68_rw ),
+		.longword   ( tg68_longword ),
+		.dout       ( tg68_dout ),
+		.din        ( cpu_din_muxed ),
+		.dtack_n    ( _cpuDTACK ),
+		.berr       ( cpu_berr ),
+		.cacheable  ( cpu_cacheable ),
+		.ipl        ( _cpuIPL ),
+		.reset_n    ( tg68_reset_n ),
+		.E_PosClkEn ( tg68_E_falling ),
+		.E_NegClkEn ( tg68_E_rising ),
+		.vma_n      ( tg68_vma_n ),
+		.vpa_n      ( _cpuVPA ),
+		.busstate   (  )
+	);
+`define MACLCII_CPU030
+`else
+	wire clk16_hold = 1'b0;
+`endif
+`endif
+
+`ifndef MACLCII_CPU030
+`ifdef MACLCII
+	tg68k_030 tg68k (
+`else
 	tg68k tg68k (
+`endif
 		.clk        ( clk_sys      ),
 		.reset      ( !_cpuReset ),
 		.phi1       ( cpu_en_p  ),
 		.phi2       ( cpu_en_n  ),
+`ifdef MACLCII
+		.cpu        ( 2'b10 ),   // 68030
+		.cpu_turbo  ( 1'b0 ),
+		.ram_size_bytes  ( 27'd0 ),   // cache only; the cache is off
+		.fill_data_valid ( 1'b0 ),
+`else
 		.cpu        ( {status_cpu[1], |status_cpu} ),
+`endif
 
 		.dtack_n    ( _cpuDTACK  ),
 		.rw_n       ( tg68_rw    ),
@@ -1448,9 +1879,12 @@ module emu
 				.din        ( cpu_din_muxed ),
 				.dout       ( tg68_dout ),
 				.longword   ( tg68_longword ),
-				.addr       ( tg68_a ),
-				.addr_early ( tg68_a_early )
+`ifndef MACLCII
+				.addr_early ( tg68_a_early ),
+`endif
+				.addr       ( tg68_a )
 			);
+`endif
 	
 	// On-chip framebuffer (BRAM): packed CPU VRAM write mirror (port A) +
 	// video scanline read (port B).
@@ -1459,14 +1893,17 @@ module emu
 	wire        vram_bram_we;
 	wire [17:0] v8_vram_raddr;
 	wire [15:0] v8_vram_rdata;
+	wire [17:0] v8_fetch_base;   // packed base of the line being prefetched
 
-	// Forward declarations: assigned with the rest of the disk-mount state
-	// further down; needed here for addrController's flp_present gate.
-	wire dsk_int_ins;
+	// Driven by the floppy slots further down. Bit 0 is drive 1.
+	wire [1:0] dsk_ins;
 	addrController_top ac0
 	(
-		.flp_present(dsk_int_ins),
+		.flp_present(dsk_ins),
 		.clk(clk_sys),
+`ifdef MACLCII
+		.clk16_hold(clk16_hold),
+`endif
 		.clk8(clk8),
 		.clk8_en_p(clk8_en_p),
 		.clk8_en_n(clk8_en_n),
@@ -1479,7 +1916,7 @@ module emu
 		._cpuRW(_cpuRW),
 		._cpuAS(_cpuAS),
 		.cpuFC(cpuFC),
-		.pds_claim(pds_card_sel),
+		.pds_claim(pds_card_sel || iie_card_claim),
 		.ram_config(pvia_ram_config_out),
 		.ram_config_phys(configRAMSize),   // PHYSICAL SIMM size — was unconnected (=0),
 		                                   // so the 10MB SIMM was invisible and the Mac
@@ -1489,9 +1926,9 @@ module emu
 		.memoryLatch(memoryLatch),
 		._memoryUDS(_memoryUDS),
 		._memoryLDS(_memoryLDS),
-		._romOE(_romOE),
-		._ramOE(_ramOE),
-		._ramWE(_ramWE),
+		._romOE(iie_rom_oe_raw),
+		._ramOE(iie_ram_oe_raw),
+		._ramWE(iie_ram_we_raw),
 		.dioBusControl(dioBusControl),
 		.cpuBusControl(cpuBusControl),
 		.flp_guard(flp_guard),
@@ -1917,7 +2354,7 @@ module emu
 			// [31:16] Mode+Setup as before; the 7 bits that were 0 now carry
 			hud_w9 <= {dbg_ism_state[31:16], 7'b0, dbg_flp_rej_step};
 			hud_w10 <= hud_e142_pos;
-			hud_w11 <= {dbg_flp_status, 6'b0, dsk_int_ins, 1'b0,
+			hud_w11 <= {dbg_flp_status, 6'b0, dsk_ins[0], 1'b0,
 			             dbg_flp_disk_data, dbg_flp_raw};
 			hud_w12 <= {5'b0, _cpuIPL_dc, hud_lastaddr};
 			hud_w13 <= {8'h00, hud_prevaddr};
@@ -2108,6 +2545,7 @@ module emu
 		// Configuration
 		.video_mode(v8_video_mode),
 		.monitor_id(v8_monitor_id),
+		.iie_mode(v8_iie_video),
 
 		// Test / diagnostic controls — disabled (OSD test options removed).
 		.test_bypass_vram(1'b0),
@@ -2123,6 +2561,8 @@ module emu
 		.vga_b(v8_vga_b),
 		.de(v8_de),
 		.ce_pix(v8_ce_pix),
+		.native_line_start(v8_native_line), .native_frame_start(v8_native_frame),
+		.native_width(v8_native_width), .native_height(v8_native_height),
 
 		// Palette Interface (Connected to Ariel RAMDAC)
 		.palette_addr(ariel_pixel_addr),
@@ -2130,9 +2570,11 @@ module emu
 
 		.words_per_line(v8_words_per_line),
 		.vram_raddr(v8_vram_raddr),
-		.vram_rdata(v8_vram_rdata)
+		.vram_rdata(v8_vram_rdata),
+		.fetch_base(v8_fetch_base)
 	);
 
+`ifdef VRAM_BRAM
 	// On-chip framebuffer (BRAM). CPU VRAM writes land on port A (clk_sys);
 	// video reads port B in the pixel-clock domain — the CDC lives inside the
 	// dual-clock M10K primitive.
@@ -2147,6 +2589,44 @@ module emu
 		.b_addr(v8_vram_raddr),    // video scanline prefetch
 		.b_dout(v8_vram_rdata)
 	);
+	assign vram_ddr_address = 29'd0;
+	assign vram_ddr_burstcount = 8'd1;
+	assign vram_ddr_writedata = 64'd0;
+	assign vram_ddr_byteenable = 8'd0;
+	assign vram_ddr_read = 1'b0;
+	assign vram_ddr_write = 1'b0;
+`else
+	// Framebuffer in HPS DDR3 at byte 0x21C00000 (above the 480i frame store)
+	// with a two-line M10K cache for the scanout; same write strobe and the
+	// same one-clock read latency as vram_bram.  See rtl/vram_ddr3.sv.
+	wire       vram_wq_overflow;
+	wire [9:0] vram_wq_peak;
+	vram_ddr3 vram_fb(
+		.clk_sys(clk_sys),
+		.cpu_addr(vram_bram_waddr),
+		.cpu_din(memoryDataOut),
+		.cpu_be({~_cpuUDS, ~_cpuLDS}),
+		.cpu_we(vram_bram_we),
+		.clk_vid(clk_vid),
+		.reset_vid(vidrst_s),
+		.vid_base(v8_fetch_base),
+		.vid_wpl(v8_words_per_line),
+		.vid_raddr(v8_vram_raddr),
+		.vid_rdata(v8_vram_rdata),
+		.clk_mem(clk_mem),
+		.ddr_address(vram_ddr_address),
+		.ddr_burstcount(vram_ddr_burstcount),
+		.ddr_writedata(vram_ddr_writedata),
+		.ddr_byteenable(vram_ddr_byteenable),
+		.ddr_read(vram_ddr_read),
+		.ddr_write(vram_ddr_write),
+		.ddr_waitrequest(vram_ddr_waitrequest),
+		.ddr_readdatavalid(vram_ddr_readdatavalid),
+		.ddr_readdata(vram_ddr_readdata),
+		.wq_overflow(vram_wq_overflow),
+		.wq_peak(vram_wq_peak)
+	);
+`endif
 
 	// ASC sample outputs (Commit C will route to AUDIO_L/R)
 	wire signed [15:0] asc_sample_l;
@@ -2281,22 +2761,15 @@ module emu
 	// Forward declaration: the floppy fetch byte is assigned further down,
 	// after the SDRAM instantiation that produces sdram_out.
 	wire [15:0] extra_rom_data_demux;
-	// Declared here and ASSIGNED further down, where flp_int_ro/flp_int_raw
-	// exist: used before any declaration, SystemVerilog would implicitly
-	// create a 1-bit net here and the later `wire ... =` would collide.
-	wire flp_int_wp;
-	wire [21:0] wc_addr;      // image BYTE offset from the committer
-	wire [15:0] wc_data;
-	wire        wc_req, wc_done;
-	wire        wc_ack;
-	// Persistence tap (Phase 4): the committer's mirror of the same word
-	// stream, shadowed by floppy_sd_writer below and pushed out to the .dsk.
-	wire [21:0] wc_commit_addr;
-	wire  [7:0] wc_buf_addr;
-	wire [15:0] wc_buf_data;
-	wire        wc_buf_wr;
+	// Floppy drives <-> their slots, further down. Bit 0 is drive 1.
+	wire  [1:0] dsk_800k, dsk_mfm, dsk_hd, dsk_tags, dsk_media_ds, dsk_wp;
+	wire [45:0] dsk_moof_bytes;
+	wire [21:0] wc_addr[2];          // committer: image BYTE offset
+	wire [15:0] wc_data[2];
+	wire  [1:0] wc_req, wc_ack, wc_done;
+	wire [21:0] wc_commit_addr[2];
 
-	dataController_top dataController (
+	dataController_top #(.EXT_DRIVE(FLOPPIES > 1)) dataController (
 		.clk32(clk_sys),
 		.clk8_en_p(clk8_en_p),
 		.clk8_en_n(clk8_en_n),
@@ -2356,7 +2829,8 @@ module emu
 		.selectUnmapped(selectUnmapped),
 		
 		// peripherals
-		.ps2_key(ps2_key), 
+		.ps2_key(ps2_key_m),
+		.osd_chord(status[17:15]),
 		.capslock(capslock),
 		.ps2_mouse(ps2_mouse),
 		// serial uart
@@ -2375,23 +2849,21 @@ module emu
 
 
 		// floppy disk interface
-		// Drive 1 (the external port) has no image source since the second
-		// floppy was removed: swim.v still instantiates floppyExt, and it
-		// reports an empty drive exactly as it did with nothing mounted —
-		// the state the Sony driver's benign -65 polling already covers.
-		.insertDisk({1'b0, dsk_int_ins}),
-		.writeProtect({1'b1, flp_int_wp}),   // drive 2 has no media: always locked
-		.wrSdAddr(wc_addr), .wrSdData(wc_data),
-		.wrSdReq(wc_req),   .wrSdAck(wc_ack),
-		.wrCommitDone(wc_done),
-		.wrCommitAddr(wc_commit_addr),
-		.wrSdBufAddr(wc_buf_addr), .wrSdBufData(wc_buf_data), .wrSdBufWr(wc_buf_wr),
-		.diskSides({1'b0, dsk_int_ds}),
-		// The external drive never has media; 1 is "unknown", the term that
-		// never lowers the ceiling.
-		.mediaSides({1'b1, flp_int_media_ds}),
-		.diskMFM({1'b0, dsk_int_mfm}),
-		.diskHD({1'b0, dsk_int_hd}),
+		.insertDisk(dsk_ins),
+		.writeProtect(dsk_wp),
+		.wrSdAddr(wc_addr[0]), .wrSdData(wc_data[0]),
+		.wrSdReq(wc_req[0]),   .wrSdAck(wc_ack[0]),
+		.wrCommitDone(wc_done[0]), .wrCommitAddr(wc_commit_addr[0]),
+		.wrSdBufAddr(), .wrSdBufData(), .wrSdBufWr(),
+		.wrSdAddrExt(wc_addr[1]), .wrSdDataExt(wc_data[1]),
+		.wrSdReqExt(wc_req[1]),   .wrSdAckExt(wc_ack[1]),
+		.wrCommitDoneExt(wc_done[1]), .wrCommitAddrExt(wc_commit_addr[1]),
+		.diskSides(dsk_800k),
+		.diskTags(dsk_tags),
+		.diskMoofBytes(dsk_moof_bytes),
+		.mediaSides(dsk_media_ds),
+		.diskMFM(dsk_mfm),
+		.diskHD(dsk_hd),
 		.diskEject(diskEject),
 		.dskReadAddrInt(dskReadAddrInt),
 		.dskReadAckInt(dskReadAckInt),
@@ -2504,170 +2976,100 @@ module emu
 	// with no index to mis-compare. KEEP THIS NOTE - if an F entry with
 	// multiple extensions is added back, compare dio_index[5:0].
 
-	// good floppy image sizes are 819200 bytes and 409600 bytes
-	reg dsk_int_ds;
-	reg dsk_int_ss;   // single sided image inserted
-	reg dsk_int_mfm;  // MFM-format image (ISM/SWIM path): 720K or 1.44MB
-	reg dsk_int_hd;   // 1.44MB HD (vs 720K DD)
+	// ---- 3.5" floppies: block devices, one slot per drive -----------------
+	// Packed per drive for the arbiters below, drive 1 in the low part.
+	wire  [1:0] flp_ldr_req, flp_ldr_ack;
+	wire [47:0] flp_ldr_addr;
+	wire [31:0] flp_ldr_data;
+	wire [47:0] flp_wc_addr;
+	wire  [1:0] flp_rd_req, flp_rd_ack;
+	wire [23:0] flp_rd_addr[2];
+	wire [15:0] flp_rd_dout;
 
-	// DiskCopy 4.2 (.dsk/.image) support: an 84-byte (42-word) header precedes
-	// the raw logical-order sector data (tags trail the data; they land past
-	// the disk region and are ignored). Detect = Pascal name length 1-63 at
-	// byte 0 AND private magic $0100 at bytes 82-83 (word 41 = 16'h0001 after
-	// the ioctl byte order). Once detected, subsequent words write 42 words
-	// lower, overwriting the header bytes — SDRAM ends up holding pure sector
-	// data exactly like a raw image. Raw images can't false-trigger: byte 0
-	// of a bootable HFS floppy is 'L' (76 > 63) or $00 for blank media.
-	// (DC42 detection moved into rtl/floppy_sd.v with the block-device
-	// conversion — it has to run on the mounted stream, not on an ioctl one.)
+	genvar fd;
+	generate
+		for (fd = 0; fd < 2; fd = fd + 1) begin : floppy_drive
+			localparam        SLOT = fd ? VD_FLOPPY_EXT : VD_FLOPPY_INT;
+			// Both clear of the IIe card's memory at $540000
+			localparam [23:0] BASE = fd ? 24'h800000 : 24'h600000;
 
-	// ── Disk CHANGE must be presented as a TRANSITION (2026-08-05/06) ──────
-	// The guest learns about media only by polling the drive's CSTIN sense
-	// line, so "a disk is present" is not enough — it must see no-disk and
-	// THEN disk to run its unmount/mount machinery. dsk_*_ins used to be a
-	// pure LEVEL from the size latched at end-of-download, so mounting image
-	// B over image A never moved CSTIN: the guest kept A's VCB and cached
-	// catalog over B's SDRAM contents — the ghost volume ("…cannot be found"
-	// with zero disk I/O). Hold the drive EMPTY from download start until
-	// DSK_EMPTY_CY (2.06 s at clk_sys) after it ends: the guest sees the disk
-	// leave, unmounts, then sees a fresh insert. The hold must outlast the
-	// Sony driver's media poll — MAME 0.264 runtime (tap_swapB 2026-08-06)
-	// shows the NoDiskInPl+DiskChg pair polled every ~0.8 s.
-	// ★ Landed together with floppy.v's disk_switched (SWITCHED sense reg) —
-	// this same hold WITHOUT that flag was the reverted ebbdac6 regression:
-	// the transition told the driver the disk left and came back while the
-	// disk-switched flag insisted nothing changed, a state no real machine
-	// produces (MAME asserts m_dskchg on every unload).
-	localparam [25:0] DSK_EMPTY_CY = 26'h3FFFFFF;
-	reg [25:0] dsk_int_empty_cy;
-	wire dsk_int_empty = (dsk_int_empty_cy != DSK_EMPTY_CY);
+			// The committer emits an image BYTE offset; the port takes words.
+			assign flp_wc_addr[24*fd +: 24] = BASE + {3'd0, wc_addr[fd][21:1]};
 
-	// any known type of disk image inserted?
-	assign dsk_int_ins = !dsk_int_empty && (dsk_int_ds || dsk_int_ss || dsk_int_mfm);
-	// at the end of a download latch file size
-	// -- Floppy mounts are BLOCK DEVICES -----------------------------------
-	// The media-change machinery below used to key off ioctl_download's start
-	// and end edges, which no longer exist for floppies:
-	//     download START  ->  img_mounted[slot]  (drop media, clear geometry)
-	//     during download ->  loader `loading`   (hold the empty timer at 0)
-	//     download END    ->  loader `done`      (latch the new geometry)
-	// GEOMETRY: a raw image is decided by SIZE, a DC42 image by its FORMAT
-	// BYTE. DC42 tags trail the sector data, so an 800K DC42 carries 838400
-	// payload bytes and matches no size test.
-	wire        flp_int_loading, flp_int_done, flp_int_dc42, flp_int_raw, flp_int_ro;
-	// The medium's own sidedness, sniffed at mount and held by the loader
-	// until the next one. Used directly rather than re-latched: it must
-	// survive a REMOUNT, and the geometry regs below are cleared at every one.
-	wire        flp_int_media_ds;
-	wire [63:0] flp_int_size;
-	wire  [7:0] flp_int_fmt;
-	// The read (floppy_loader) and write (floppy_sd_writer) halves of this slot
-	// each drive their own sd_lba; one mux below picks between them, because a
-	// shared slot port with two drivers is Quartus Error 10028 (and Verilator
-	// would not have said a word). Same shape as MacPlus.sv:805.
-	wire [31:0] flp_ldr_lba, flp_sdw_lba;
-	wire        flp_ldr_rd;
-	// floppy_loader's header store, read by the writer (DC42 block 0)
-	wire  [5:0] flp_hdr_addr;
-	wire [15:0] flp_hdr_data;
-	// The guest's eject, as a single pulse. This is what triggers the DC42
-	// header's checksum rewrite, and the guest eject is the only moment it can
-	// happen: the file is still mounted in hps_io, so the slot still reaches
-	// it. An OSD unmount has already taken the file away.
-	reg  flp_eject_d;
-	wire flp_eject_pulse = diskEject[0] && !flp_eject_d;
-	always @(posedge clk_sys) flp_eject_d <= diskEject[0];
-	// COMPLETE 512-byte blocks in the FILE, and whether a PARTIAL block
-	// follows. flp_int_size is the PAYLOAD size, so DC42's 84-byte header
-	// goes back on to get the file's own length; a DC42 file never ends on a
-	// block boundary, so flp_file_tail is 1 for every DC42 mount, 0 for raw.
-	// The tail block IS writable: Main clips a write to the file's real end
-	// and never grows an OSD-mounted file, so the writer sends its full
-	// block and only the bytes that exist land.
-	wire [63:0] flp_file_bytes  = flp_int_size + (flp_int_dc42 ? 64'd84 : 64'd0);
-	wire [12:0] flp_file_blocks = flp_file_bytes[21:9];
-	wire        flp_file_tail   = |flp_file_bytes[8:0];
-	wire [23:0] flp_int_wr_addr;
-	wire [15:0] flp_int_wr_data;
-	wire        flp_int_wr_req;
-	wire        flp_loading = flp_int_loading;
+			if (fd < FLOPPIES) begin : fitted
+				floppy_slot #(.BASE_WORD(BASE)) slot
+				(
+					.clk(clk_sys), .reset(!pll_locked_s),
+					.img_mounted(img_mounted[SLOT]), .img_size(img_size),
+					.img_readonly(img_readonly | floppy_lock),
+					.sd_lba(sd_lba[SLOT]), .sd_rd(sd_rd[SLOT]), .sd_wr(sd_wr[SLOT]),
+					.sd_ack(sd_ack[SLOT]), .sd_buff_addr(sd_buff_addr),
+					.sd_buff_dout(sd_buff_dout), .sd_buff_wr(sd_buff_wr),
+					.sd_buff_din(sd_buff_din[SLOT]),
+					.ldr_addr(flp_ldr_addr[24*fd +: 24]), .ldr_data(flp_ldr_data[16*fd +: 16]),
+					.ldr_req(flp_ldr_req[fd]), .ldr_ack(flp_ldr_ack[fd]),
+					.mem_req(flp_rd_req[fd]), .mem_addr(flp_rd_addr[fd]),
+					.mem_ack(flp_rd_ack[fd]), .mem_dout(flp_rd_dout),
+					.commit_done(wc_done[fd]), .commit_addr(wc_commit_addr[fd]),
+					.eject(diskEject[fd]),
+					.inserted(dsk_ins[fd]), .double_sided(dsk_800k[fd]),
+					.media_ds(dsk_media_ds[fd]), .mfm(dsk_mfm[fd]), .hd(dsk_hd[fd]),
+					.tags(dsk_tags[fd]), .moof_bytes(dsk_moof_bytes[23*fd +: 23]),
+					.write_protect(dsk_wp[fd])
+				);
+			end else begin : absent
+				assign sd_lba[SLOT]      = 32'd0;
+				assign sd_rd[SLOT]       = 1'b0;
+				assign sd_wr[SLOT]       = 1'b0;
+				assign sd_buff_din[SLOT] = 16'd0;
+				assign flp_ldr_addr[24*fd +: 24] = 24'd0;
+				assign flp_ldr_data[16*fd +: 16] = 16'd0;
+				assign flp_ldr_req[fd]   = 1'b0;
+				assign flp_rd_req[fd]    = 1'b0;
+				assign flp_rd_addr[fd]   = 24'd0;
+				assign dsk_ins[fd]       = 1'b0;
+				assign dsk_800k[fd]      = 1'b0;
+				assign dsk_media_ds[fd]  = 1'b1;
+				assign dsk_mfm[fd]       = 1'b0;
+				assign dsk_hd[fd]        = 1'b0;
+				assign dsk_tags[fd]      = 1'b0;
+				assign dsk_moof_bytes[23*fd +: 23] = 23'd0;
+				assign dsk_wp[fd]        = 1'b1;
+			end
+		end
+	endgenerate
 
-	floppy_loader floppy_loader_int
-	(
-		.clk_sys(clk_sys), .reset(!pll_locked_s),
-		.img_mounted (img_mounted[VD_FLOPPY_INT]),
-		.img_size    (img_size),
-		.img_readonly(img_readonly),
-		.sd_lba(flp_ldr_lba), .sd_rd(flp_ldr_rd),
-		.sd_ack(sd_ack[VD_FLOPPY_INT]),
-		.sd_buff_addr(sd_buff_addr), .sd_buff_dout(sd_buff_dout), .sd_buff_wr(sd_buff_wr),
-		.base_addr(24'h600000),
-		.wr_addr(flp_int_wr_addr), .wr_data(flp_int_wr_data),
-		.wr_req(flp_int_wr_req),   .wr_ack(flp_int_wr_ack),
-		.loading(flp_int_loading), .done(flp_int_done), .size(flp_int_size),
-		.readonly(flp_int_ro), .raw_img(flp_int_raw),
-		.is_dc42(flp_int_dc42),
-		.media_ds(flp_int_media_ds),
-		.hdr_addr(flp_hdr_addr), .hdr_data(flp_hdr_data),
-		.dc42_fmt(flp_int_fmt)
-	);
+	// Card and floppy share the native port through locked ownership.
+	wire iie_native_req;
+	wire iie_native_we;
+	wire [23:0] iie_native_addr;
+	wire [15:0] iie_native_din;
+	wire iie_native_ack;
+	wire [15:0] iie_native_dout;
 
-	// Write-protect, three terms, any one of which locks the disk:
-	//   - the OSD Floppy writes toggle is Off (default, and the safe state),
-	//   - the slot was mounted read-only (latched at ITS OWN mount pulse), or
-	// DC42 is NOT excluded: the load path normalises the container away, so
-	// SDRAM holds pure sector data and a volatile write is container-agnostic.
-	// Only the write-BACK has to care which layout it is writing.
-	assign flp_int_wp = ~cfg[14] || flp_int_ro;
-
-	// -- Committed sectors reach the user's file ---------------------------
-	// Everything upstream is volatile: the committer lands a verified sector
-	// in the SDRAM image, satisfying the guest's read-after-write verify, but
-	// a remount re-downloads the file over it. This is what makes it durable.
-	// write_ok is the single gate on a sector reaching the card, decided HERE
-	// and nowhere else: ~flp_int_wp, the same condition that unlocks WRTPRT.
-	// The writer keeps NO copy of the data - it queues sector numbers and
-	// fetches each block from SDRAM at write time, through the controller's
-	// Ethernet-DMA requester shared with pds_enet by eth_port_arb below.
-	wire        flp_int_sdw_busy;
-	wire        flp_sdw_wr;
+	// Both write-back readers share the card's one floppy port.
 	wire        flp_mem_req, flp_mem_ack;
 	wire [23:0] flp_mem_addr;
 	wire [15:0] flp_mem_dout;
-	floppy_sd_writer floppy_sd_writer_int
-	(
-		.clk             ( clk_sys ),
-		.reset           ( !pll_locked_s ),
-		.img_mounted     ( img_mounted[VD_FLOPPY_INT] ),
-
-		.commit_done     ( wc_done ),
-		.commit_addr     ( wc_commit_addr ),
-
-		.write_ok        ( ~flp_int_wp ),
-		.loader_busy     ( flp_int_loading ),
-		.dc42            ( flp_int_dc42 ),
-		.flush_req       ( flp_eject_pulse ),
-		.file_blocks     ( flp_file_blocks ),
-		.file_tail       ( flp_file_tail ),
-
-		// the floppy image's SDRAM base, as a WORD address — the same
-		// $600000 floppy_loader is given and wc_word_addr adds below
-		.img_base        ( 24'h600000 ),
-		.hdr_addr        ( flp_hdr_addr ),
-		.hdr_data        ( flp_hdr_data ),
-
-		.mem_req         ( flp_mem_req ),
-		.mem_addr        ( flp_mem_addr ),
-		.mem_ack         ( flp_mem_ack ),
-		.mem_dout        ( flp_mem_dout ),
-
-		.sd_lba          ( flp_sdw_lba ),
-		.sd_wr           ( flp_sdw_wr ),
-		.sd_ack          ( sd_ack[VD_FLOPPY_INT] ),
-		.sd_buff_addr_i  ( sd_buff_addr ),
-		.sd_buff_din     ( sd_buff_din[VD_FLOPPY_INT] ),
-		.busy            ( flp_int_sdw_busy )
-	);
+	generate
+		if (FLOPPIES > 1) begin : floppy_rd_arb
+			eth_port_arb arb
+			(
+				.clk(clk_sys), .reset(!pll_locked_s),
+				.a_req(flp_rd_req[0]), .a_we(1'b0), .a_addr(flp_rd_addr[0]), .a_din(16'd0),
+				.a_ack(flp_rd_ack[0]), .a_dout(flp_rd_dout),
+				.b_req(flp_rd_req[1]), .b_we(1'b0), .b_addr(flp_rd_addr[1]), .b_din(16'd0),
+				.b_ack(flp_rd_ack[1]), .b_dout(),
+				.m_req(flp_mem_req), .m_we(), .m_addr(flp_mem_addr), .m_din(),
+				.m_ack(flp_mem_ack), .m_dout(flp_mem_dout)
+			);
+		end else begin : floppy_rd_one
+			assign flp_mem_req  = flp_rd_req[0];
+			assign flp_mem_addr = flp_rd_addr[0];
+			assign flp_rd_ack   = {1'b0, flp_mem_ack};
+			assign flp_rd_dout  = flp_mem_dout;
+		end
+	endgenerate
 
 	// The controller's eth port, shared: pds_enet (priority) and the floppy
 	// writer. The arbiter locks the grant through ack-fall and registers the
@@ -2682,67 +3084,18 @@ module emu
 		.reset  ( !pll_locked_s ),
 		.a_req  ( pds_eth_req  ), .a_we ( pds_eth_we ), .a_addr ( pds_eth_addr ),
 		.a_din  ( pds_eth_din  ), .a_ack ( pds_eth_ack ), .a_dout ( pds_eth_dout ),
-		.b_req  ( flp_mem_req  ), .b_we ( 1'b0 ),       .b_addr ( flp_mem_addr ),
-		.b_din  ( 16'd0 ),        .b_ack ( flp_mem_ack ), .b_dout ( flp_mem_dout ),
+		// Port b is the IIe card's native port, which also carries the
+		// floppy loader (card_native_port_mux inside the card platform).
+		.b_req  ( iie_native_req ), .b_we ( iie_native_we ), .b_addr ( iie_native_addr ),
+		.b_din  ( iie_native_din ), .b_ack ( iie_native_ack ), .b_dout ( iie_native_dout ),
 		.m_req  ( mem_eth_req  ), .m_we ( mem_eth_we ), .m_addr ( mem_eth_addr ),
 		.m_din  ( mem_eth_din  ), .m_ack ( mem_eth_ack ), .m_dout ( mem_eth_dout )
 	);
 
-	// The loader owns the slot while it is streaming an image in. The writer
-	// aborts to idle on the mount pulse and refuses to start while
-	// loader_busy, so the lba mux normally only chooses between idle values.
-	// sd_wr is masked as the belt to that brace: sd_ack is shared per SLOT,
-	// so a writer FSM left running during a mount would be walked forward by
-	// the loader's acks.
-	assign sd_lba[VD_FLOPPY_INT] = flp_int_loading ? flp_ldr_lba : flp_sdw_lba;
-	assign sd_rd [VD_FLOPPY_INT] = flp_ldr_rd;
-	assign sd_wr [VD_FLOPPY_INT] = flp_int_loading ? 1'b0        : flp_sdw_wr;
-
-	// diskEject is set by macos on eject
-	always @(posedge clk_sys) begin
-		// Mount pulse = the change event: drop the media at once and hold the
-		// timer at 0 for the whole load. The old geometry is meaningless once
-		// streaming begins, and clearing the regs means a wrong-sized file
-		// leaves the drive EMPTY rather than re-inserting stale geometry.
-		if(img_mounted[VD_FLOPPY_INT]) begin
-			dsk_int_ds  <= 0;
-			dsk_int_ss  <= 0;
-			dsk_int_mfm <= 0;
-			dsk_int_hd  <= 0;
-			dsk_int_empty_cy <= 26'd0;
-		end
-		else if(flp_int_loading)
-			dsk_int_empty_cy <= 26'd0;
-		else if(dsk_int_empty_cy != DSK_EMPTY_CY)
-			dsk_int_empty_cy <= dsk_int_empty_cy + 26'd1;
-
-		if(flp_int_done) begin
-			// GCR (IWM path). DC42: disk_format byte (rusty-backup dc42.rs,
-			// 0x50 = 0/1/2/3 = 400G/800G/720M/1440M — authoritative and
-			// tag-agnostic). Raw: the payload size.
-			dsk_int_ds  <= flp_int_dc42 ? (flp_int_fmt == 8'd1) : (flp_int_size == 64'd819200);
-			dsk_int_ss  <= flp_int_dc42 ? (flp_int_fmt == 8'd0) : (flp_int_size == 64'd409600);
-			// MFM (ISM path): 720K DD / 1.44MB HD
-			dsk_int_mfm <= flp_int_dc42 ? (flp_int_fmt == 8'd2 || flp_int_fmt == 8'd3)
-			                            : (flp_int_size == 64'd737280 || flp_int_size == 64'd1474560);
-			dsk_int_hd  <= flp_int_dc42 ? (flp_int_fmt == 8'd3) : (flp_int_size == 64'd1474560);
-		end
-
-		if(diskEject[0]) begin
-			dsk_int_ds <= 0;
-			dsk_int_ss <= 0;
-			dsk_int_mfm <= 0;
-			dsk_int_hd <= 0;
-		end
-	end
-
-
 	// Download addresses (SDRAM word addresses):
 	//   ROM:      $500000 + offset
 	//   Floppy 1: $600000 + offset
-	//   ($700000 was Floppy 2, removed 2026-09-15. addrController_top still
-	//    maps the region for floppyExt's read path — that drive now never has
-	//    media, so nothing is fetched from it.)
+	//   Floppy 2: $800000 + offset
 	reg [22:0] dio_a;
 	reg [15:0] dio_data;
 
@@ -2775,54 +3128,26 @@ module emu
 		else if (sdram_dl_ack && dio_download) ioctl_wait <= 0;
 	end
 
-	// -- SDRAM download-port arbitration ----------------------------------
-	// Three requesters share the one write port: the ROM download, the floppy
-	// loader and the write committer. The ROM outranks the others - it only
-	// happens at core start with the CPU in reset - and a requester that
-	// collides stalls with its request still up, which the LEVEL handshake
-	// tolerates. The LOCK matters: without it one requester raising wr_req
-	// mid-word steals the port and abandons the in-flight word, which costs
-	// a sector two bytes. Loader and committer are very nearly exclusive, but
-	// a committer mid-drain when a new image is mounted is reachable.
-	localparam DLG_LDR = 1'b0;   // the mount-time loader
-	localparam DLG_WC  = 1'b1;   // the write committer
-	reg  dl_grant;
-	reg  dl_locked;
-	always @(posedge clk_sys) begin
-		if (!pll_locked_s) begin
-			dl_grant  <= DLG_LDR;
-			dl_locked <= 1'b0;
-		end else if (dio_download) begin
-			dl_locked <= 1'b0;          // a ROM download outranks both
-		end else if (dl_locked) begin
-			// hold the grant for as long as the winner keeps its request up
-			if ((dl_grant == DLG_LDR && !flp_int_wr_req) ||
-			    (dl_grant == DLG_WC  && !wc_req))
-				dl_locked <= 1'b0;
-		end else if (flp_int_wr_req) begin
-			dl_grant <= DLG_LDR; dl_locked <= 1'b1;
-		end else if (wc_req) begin
-			dl_grant <= DLG_WC;  dl_locked <= 1'b1;
-		end
-	end
+	// The ROM download, image loaders and write committers share the SDRAM
+	// download port. The ROM outranks the rest: it only loads at core start,
+	// with the CPU in reset.
+	wire        flp_dl_req;
+	wire [23:0] flp_dl_addr;
+	wire [15:0] flp_dl_data;
+	floppy_dl_arb floppy_dl_arb_i
+	(
+		.clk(clk_sys), .reset(!pll_locked_s), .hold(dio_download),
+		.req({wc_req, flp_ldr_req}),
+		.addr({flp_wc_addr, flp_ldr_addr}),
+		.data({wc_data[1], wc_data[0], flp_ldr_data}),
+		.ack({wc_ack, flp_ldr_ack}),
+		.m_req(flp_dl_req), .m_addr(flp_dl_addr), .m_data(flp_dl_data),
+		.m_ack(sdram_dl_ack)
+	);
 
-	wire dl_ldr_sel = dl_locked && (dl_grant == DLG_LDR) && !dio_download;
-	wire dl_wc_sel  = dl_locked && (dl_grant == DLG_WC)  && !dio_download;
-
-	// The committer emits an image BYTE offset (the dskReadAddr convention);
-	// the port is word-addressed, so halve it and add the image base here — the
-	// one place that knows where the floppy image lives.
-	wire [23:0] wc_word_addr = 24'h600000 + {3'd0, wc_addr[21:1]};
-
-	wire        dl_req_mux  = dio_download ? ioctl_wait :
-	                          dl_wc_sel    ? wc_req     : flp_int_wr_req;
-	wire [23:0] dl_addr_mux = dio_download ? {1'b0, dio_a[22:0]} :
-	                          dl_wc_sel    ? wc_word_addr        : flp_int_wr_addr;
-	wire [15:0] dl_data_mux = dio_download ? dio_data :
-	                          dl_wc_sel    ? wc_data  : flp_int_wr_data;
-
-	wire flp_int_wr_ack = sdram_dl_ack && dl_ldr_sel;
-	assign wc_ack       = sdram_dl_ack && dl_wc_sel;
+	wire        dl_req_mux  = dio_download ? ioctl_wait            : flp_dl_req;
+	wire [23:0] dl_addr_mux = dio_download ? {1'b0, dio_a[22:0]}   : flp_dl_addr;
+	wire [15:0] dl_data_mux = dio_download ? dio_data              : flp_dl_data;
 
 	// (Floppy-download acceptance counters removed 2026-07-16 with their PFL1
 	// sel-3 readout — recover from git history with the floppy probes.)
@@ -2845,9 +3170,9 @@ module emu
 	////////////////////////// SDRAM /////////////////////////////////
 
 	// SDRAM Address mapping for Mac LC (V8-style):
-	// memoryAddr[22:0] is already the SDRAM word address from addrController
+	// memoryAddr is already the SDRAM word address from addrController
 	// Download path uses dio_a[22:0] directly
-	wire [24:0] sdram_addr = {2'b00, memoryAddr[22:0]};
+	wire [24:0] sdram_addr = {1'b0, memoryAddr};
 	wire [15:0] sdram_din  = memoryDataOut;
 	wire  [1:0] sdram_ds   = { !_memoryUDS, !_memoryLDS };
 	wire        sdram_we   = !_ramWE;
@@ -2953,7 +3278,7 @@ module emu
 	reg [15:0] sdram_din_q;
 	reg  [1:0] sdram_ds_q;
 	reg        sdram_we_q, sdram_oe_q;
-	reg        sdram_flpwin_q, sdram_flpguard_q;
+	reg        sdram_flpguard_q;
 	reg        sdram_dlreq_q, sdram_dlslot_q;
 	reg [23:0] sdram_dladdr_q;
 	reg [15:0] sdram_dldin_q;
@@ -2963,12 +3288,7 @@ module emu
 		sdram_ds_q       <= sdram_ds;
 		sdram_we_q       <= sdram_we;
 		sdram_oe_q       <= sdram_oe;
-		// ...and while a mount is streaming: SDRAM is being overwritten, so a
-		// read window would serve the previous image. flp_present already goes
-		// low during a load, so this is belt-and-braces - but the floppy window
-		// and the download slot are the SAME slot, so make it structural.
-		sdram_flpwin_q   <= (dskReadAckInt || dskReadAckExt) && !dio_download && !flp_loading;
-		sdram_flpguard_q <= flp_guard && !dio_download && !flp_loading;
+		sdram_flpguard_q <= flp_guard && !dio_download;
 		sdram_dlreq_q    <= dl_req_mux;
 		sdram_dlslot_q   <= dioBusControl;
 		sdram_dladdr_q   <= dl_addr_mux;
@@ -3001,6 +3321,50 @@ module emu
 	end
 	wire sdram_reinit = (sdram_reinit_cnt != 0);
 
+    wire iie_memory_ready;
+    wire [22:0] iie_iwm_control;
+    wire [11:0] iie_iwm_drive;
+    maclc_iie_binding #(.IWM_BACKEND(1'b1)) iie_card (
+        .two_drives(iie_two_drives), .joystick(joystick_0[5:0]), .joystick_analog(joystick_l_analog_0),
+        .clk_sys(clk_sys), .clk_mem(clk_mem), .pll_locked(pll_locked),
+        .memory_ready(iie_memory_ready), .host_reset(!_cpuReset),
+        .pds_address(cpuAddr), .pds_fc(cpuFC), .pds_as_n(_cpuAS),
+        .pds_uds_n(_cpuUDS), .pds_lds_n(_cpuLDS), .pds_rw(_cpuRW), .pds_write_data(cpuDataOut),
+        .runtime_mode(status[20]), .debug_status(iie_debug_status), .diagnostic_boundary(iie_diagnostic_boundary), .diagnostic_fault(iie_diagnostic_fault),
+        .claim(iie_card_claim_raw), .dtack_n(iie_card_dtack_n), .error(iie_card_error),
+        .pds_read_data(iie_card_read_data),
+        .floppy_req(flp_mem_req), .floppy_addr(flp_mem_addr), .floppy_ack(flp_mem_ack), .floppy_data(flp_mem_dout),
+        .native_req(iie_native_req), .native_we(iie_native_we), .native_addr(iie_native_addr),
+        .native_din(iie_native_din), .native_ack(iie_native_ack), .native_dout(iie_native_dout),
+        .iwm_control(iie_iwm_control), .iwm_drive(iie_iwm_drive)
+    );
+
+    // Slot 7 is never used (see THE MOUNT WORD).
+    assign sd_lba[VD_SPARE]      = 32'd0;
+    assign sd_rd [VD_SPARE]      = 1'b0;
+    assign sd_wr [VD_SPARE]      = 1'b0;
+    assign sd_buff_din[VD_SPARE] = 16'd0;
+
+    wire iie_drive_active;
+    assign iie_motor = {iie_drive_active && iie_iwm_control[5] && iie_two_drives,
+                        iie_drive_active && !iie_iwm_control[5]};
+    assign iie_activity = sd_rd[VD_IIE_DRIVE2:VD_IIE_DRIVE1] | sd_wr[VD_IIE_DRIVE2:VD_IIE_DRIVE1];
+    card_iwm_backend #(.SWITCHABLE_DRIVE2(1'b1)) iie_drive (
+        .drive2_connected(iie_two_drives),
+        .clk(clk_sys), .cold_reset(!pll_locked_s),
+        .control(iie_iwm_control), .drive(iie_iwm_drive),
+        .write_protect(1'b0), .active(iie_drive_active), .debug(iie_drive_debug), .scan_debug(iie_scan_debug),
+        .sd_lba({sd_lba[VD_IIE_DRIVE2], sd_lba[VD_IIE_DRIVE1]}),
+        .sd_rd({sd_rd[VD_IIE_DRIVE2], sd_rd[VD_IIE_DRIVE1]}),
+        .sd_wr({sd_wr[VD_IIE_DRIVE2], sd_wr[VD_IIE_DRIVE1]}),
+        .sd_ack({sd_ack[VD_IIE_DRIVE2], sd_ack[VD_IIE_DRIVE1]}), .sd_buff_addr(sd_buff_addr),
+        .sd_blk_cnt(iie_sd_blk_cnt),
+        .sd_buff_dout(sd_buff_dout),
+        .sd_buff_din({sd_buff_din[VD_IIE_DRIVE2], sd_buff_din[VD_IIE_DRIVE1]}),
+        .sd_buff_wr(sd_buff_wr),
+        .img_mounted({img_mounted[VD_IIE_DRIVE2], img_mounted[VD_IIE_DRIVE1]}),
+        .img_readonly(img_readonly | floppy_lock), .img_size(img_size)
+    );
 	sdram sdram
 	(
 		// system interface
@@ -3008,6 +3372,7 @@ module emu
 		// re-init pulse above. Do NOT add any signal here that is held
 		// during the ROM download (see comment above for the history).
 		.init           ( !pll_locked || sdram_reinit ),
+		.memory_ready   ( iie_memory_ready ),
 		.clk_64         ( clk_mem                  ),
 		.clk_8          ( clk8                     ),
 
@@ -3043,7 +3408,10 @@ module emu
 		// persists and is served after the download.
 		.flp_win        ( (dskReadAckInt || dskReadAckExt) && !dio_download ),
 		.flp_addr       ( sdram_addr[23:0] ),
-		.flp_guard      ( sdram_flpguard_q         ),
+		// Both edges matter. Live: the registered copy lets a CPU access start
+		// one tick too late to finish before the window. Registered: sdram_addr_q
+		// still holds the floppy address for a tick after the window.
+		.flp_guard      ( flp_guard || sdram_flpguard_q ),
 
 		// download port (see the root-cause note in rtl/sdram.v)
 		.dl_req         ( sdram_dlreq_q            ),

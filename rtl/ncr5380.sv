@@ -613,7 +613,7 @@ module ncr5380
 	reg scsi_cd, scsi_io, scsi_msg, scsi_req;
 	reg scsi_req_bus;  // bus-visible REQ (no HPS-fetch dropouts in data phases)
 
-	always begin
+	always @* begin
 		integer i;
 		scsi_cd = 0;
 		scsi_io = 0;
@@ -703,6 +703,17 @@ module ncr5380
 	wire [15:0] cd_dout_pair;
 	wire [15:0] cd_dout_pair_next;
 
+	// Feature gates (MacLC.qsf VERILOG_MACRO). MACLC_NO_TOOLBOX drops the
+	// BlueSCSI Toolbox transport from target 0 and the CD Changer from the
+	// CD target; MACLC_NO_CDROM drops the whole CD target (ID 3) and its
+	// CD-audio engine. Ports stay; their outputs tie off.
+`ifdef MACLC_NO_TOOLBOX
+	localparam TOOLBOX = 0;
+`else
+	localparam TOOLBOX = 1;
+`endif
+
+`ifndef MACLC_NO_CDROM
 	// CD-ROM target (SCSI ID 3, MAME maclc.cpp attaches NSCSI_CDROM_APPLE
 	// there). Same wedge-hardened scsi.v target as the disks, in CDROM mode:
 	// read-only, 2048-byte logical blocks over hps_io slot VD_CDROM, AppleCD
@@ -712,7 +723,7 @@ module ncr5380
 	// the driver's insertion poll works.
 	// TB_ADDRW(11) = 4 KB tb buffer (8 sectors) so LIST CDS holds the full
 	// 100-entry list in one fetch-all-then-serve pass (§4/§10 of the contract).
-	scsi #(.ID(3'd3), .CDROM(1), .CDCHANGER_ENABLE(1), .TB_ADDRW(11), .RING_LOG(CD_RING_LOG)) cdrom_target
+	scsi #(.ID(3'd3), .CDROM(1), .CDCHANGER_ENABLE(TOOLBOX), .TB_ADDRW(11), .RING_LOG(CD_RING_LOG)) cdrom_target
 	(
 		.clk    ( clk ),
 		.rst    ( scsi_rst ),
@@ -799,6 +810,33 @@ module ncr5380
 		.dbg_wrfb( ),
 		.dbg_ring( )
 	);
+`else
+	assign cd_bsy = 1'b0;
+	assign cd_msg = 1'b0;
+	assign cd_io = 1'b0;
+	assign cd_cd = 1'b0;
+	assign cd_req = 1'b0;
+	assign cd_req_bus = 1'b0;
+	assign cd_dout = 8'h00;
+	assign cd_dout_pair = 16'h0000;
+	assign cd_dout_pair_next = 16'h0000;
+	assign cd_snd_l = 16'sd0;
+	assign cd_snd_r = 16'sd0;
+	assign dbg_cda0 = 32'd0;
+	assign dbg_cda1 = 32'd0;
+	assign dbg_cda2 = 32'd0;
+	assign dbg_cda3 = 32'd0;
+	assign dbg_cda4 = 32'd0;
+	assign dbg_cdur = 32'd0;
+	assign cd_io_lba = 32'd0;
+	assign cd_io_rd = 1'b0;
+	assign cd_io_wr = 1'b0;
+	assign cd_sd_buff_din = 16'h0000;
+	assign cdtb_lba = 32'd0;
+	assign cdtb_rd = 1'b0;
+	assign cdtb_wr = 1'b0;
+	assign cdtb_buff_din = 16'h0000;
+`endif
 
 	generate
 		genvar i;
@@ -817,8 +855,8 @@ module ncr5380
 			// lost 16 bytes per block (MacIIvi 205800b). 12 is what a 4 KB
 			// large-send chunk needs: bytes 16..4111 do NOT fit in 4 KB, and the
 			// extra headroom is what lets the core advertise CAP_LARGE_SEND.
-			scsi #(.ID(i[2:0]), .TOOLBOX_ENABLE(i == 0),
-			       .TB_ADDRW(i == 0 ? 12 : 8)) target
+			scsi #(.ID(i[2:0]), .TOOLBOX_ENABLE(TOOLBOX && i == 0),
+			       .TB_ADDRW((TOOLBOX && i == 0) ? 12 : 8)) target
 			(
 				.clk    ( clk ),
 				.rst    ( scsi_rst ),
@@ -972,7 +1010,7 @@ module ncr5380
 	// (PHASE_DATA_IN=3); defaults to target 1 (the OSD-mounted disk usually
 	// lands on t1, so the idle snapshot is the real disk).
 	reg [31:0] dbg_wr_mux;
-	always begin : pscw_mux
+	always @* begin : pscw_mux
 		integer j;
 		dbg_wr_mux = target_wrstall[DEVS-1];
 		// Route whichever target is in a DATA phase — WRITE (PHASE_DATA_IN=3) or

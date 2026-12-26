@@ -533,11 +533,7 @@ What still stands on code analysis alone, independent of any image:
   the floppy path back to behaviour that shipped for months. Conservative
   either way.
 
-**Neither fix is confirmed against a reproduction.** To get a trustworthy
-verdict use a known-good image — `Disk605.dsk` (also in `releases/`),
-`Fetch GCR800K.dsk` (used in the validated 800K GCR work), or
-`6.0.7 System Tools.dsk` — and check mount + catalog + a file read. Do not
-judge the floppy path on `MacPPP-2.0.1-dani`.
+**Neither fix is confirmed against a reproduction.** To get a trustworthy verdict use a known-good image — `Disk605.dsk` (in `releases/` until 2026-12-25), `Fetch GCR800K.dsk` (used in the validated 800K GCR work), or `6.0.7 System Tools.dsk` — and check mount + catalog + a file read. Do not judge the floppy path on `MacPPP-2.0.1-dani`.
 
 ★ The durable answer is the system-level media-change test (task #7): every
 existing floppy TB instantiates the encoder/SWIM directly and never touches
