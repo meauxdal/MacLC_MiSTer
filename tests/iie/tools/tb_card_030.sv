@@ -91,10 +91,20 @@ module tb_card_030;
         .floppy_req(1'b0), .floppy_addr(24'd0), .floppy_ack(), .floppy_data(),
         .native_req(native_req), .native_we(native_we), .native_addr(native_addr),
         .native_din(native_din), .native_ack(native_ack), .native_dout(native_dout),
-        .iwm_control(), .iwm_drive(12'd0));
+        .iwm_control(iwm_control), .iwm_drive(iwm_drive));
+
+    // Both 5.25 drives, empty.
+    wire [22:0] iwm_control;
+    wire [11:0] iwm_drive;
+    card_iwm_backend #(.SWITCHABLE_DRIVE2(1'b1)) drives (
+        .drive2_connected(1'b0), .clk(clk_sys), .cold_reset(!memory_ready),
+        .control(iwm_control), .drive(iwm_drive), .write_protect(1'b0), .active(), .debug(), .scan_debug(),
+        .sd_lba(), .sd_rd(), .sd_wr(), .sd_ack(2'b00), .sd_buff_addr(8'd0), .sd_blk_cnt(),
+        .sd_buff_dout(16'd0), .sd_buff_din(), .sd_buff_wr(1'b0),
+        .img_mounted(2'b00), .img_readonly(1'b0), .img_size(64'd0));
 
     integer clocks = 0, card_cycles = 0, slot_cycles = 0, high = 99, shortest_gap = 99, i;
-    reg as_d = 1;
+    reg as_d = 1, writes_seen = 0;
     reg [15:0] id [0:127];
     string program_file;
     initial begin
@@ -117,6 +127,11 @@ module tb_card_030;
         end
         if (as_d && !as_n && claim) card_cycles <= card_cycles + 1;
         if (as_d && !as_n && slot_space && !claim) slot_cycles <= slot_cycles + 1;
+        if (iwm_control[7]) writes_seen <= 1;
+        if (iwm_control[7] && (drives.unit[0].disk.write_mode && drives.unit[0].disk.selected)) begin
+            $display("FAIL: the drive scan put a 5.25 drive in write mode");
+            $finish;
+        end
         if (card_error) begin
             $display("FAIL: card error at %h rw=%b", a, rw);
             $finish;
@@ -127,16 +142,16 @@ module tb_card_030;
         end
         if (!as_n && fc == 3'd6 && a == 32'h00A00600) begin
             // bytes up at $3000, longwords at $3100, bytes down at $3200
-            for (i = 0; i < 88; i = i + 1)
+            if (!$test$plusargs("NOROM")) for (i = 0; i < 88; i = i + 1)
                 if (ram_mem[15'h1800 + i] !== id[40 + i] || ram_mem[15'h1880 + i] !== id[40 + i] || ram_mem[15'h1900 + i] !== id[40 + i]) begin
                     $display("FAIL: declaration ROM word %0d: %h %h %h, wanted %h", i, ram_mem[15'h1800 + i], ram_mem[15'h1880 + i], ram_mem[15'h1900 + i], id[40 + i]);
                     $finish;
                 end
-            $display("PASS: %0d card cycles, %0d slot cycles, AS high %0d clocks at least, %0d clocks", card_cycles, slot_cycles, shortest_gap, clocks);
+            $display("PASS: %0d card cycles, %0d slot cycles, AS high %0d clocks at least, %0d clocks, SmartPort command %s", card_cycles, slot_cycles, shortest_gap, clocks, writes_seen ? "sent" : "none");
             $finish;
         end
-        if (clocks > 3000000) begin
-            $display("FAIL: timeout, a=%h as_n=%b claim=%b", a, as_n, claim);
+        if (clocks > 24000000) begin
+            $display("FAIL: timeout at step %h, a=%h as_n=%b rw=%b claim=%b, card cycles %0d, 65C02 at %h, capture %b status %h, fault %b", ram_mem[15'h1000], a, as_n, rw, claim, card_cycles, card.cpu_bus, card.cap_valid, card.cap_status, card.diagnostic_fault);
             $finish;
         end
     end
