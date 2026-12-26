@@ -1767,9 +1767,17 @@ module emu
 	                       (cpuAddr[23:21] == 3'b111) && !selectVRAM && !selectSCSIDMA;
 	reg [15:0] periph_din_reg;
 	always @(posedge clk_sys) periph_din_reg <= dataControllerDataOut;
+	// Empty slot space reads $FFFF. On the LC II it also holds the IIe card's
+	// declaration ROM.
+`ifdef MACLCII
+	wire [15:0] slot_dout;
+	iie_declrom iie_declrom ( .clk( clk_sys ), .address( cpuAddr ), .data( slot_dout ) );
+`else
+	wire [15:0] slot_dout = 16'hFFFF;
+`endif
 	wire [15:0] cpu_din_muxed = iie_card_claim ? iie_card_read_data :
 	                            pds_card_sel   ? pds_dout :
-	                            slot_space     ? 16'hFFFF :
+	                            slot_space     ? slot_dout :
 	                            icache_hit     ? icache_data :
 	                            vpa_periph_read ? periph_din_reg :
 	                                              dataControllerDataOut;

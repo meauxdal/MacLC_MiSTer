@@ -20,6 +20,8 @@ def main():
         'display-capture': 'check_display_capture.py',
         'slot-io': 'check_slot_io.py',
         'slot-host': 'check_slot_host.py',
+        'lcii-startup': 'check_lcii_startup.py',
+        'card-030': 'check_card_030.py',
     }
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('check', choices=scripts)
