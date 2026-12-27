@@ -1,7 +1,7 @@
 # Bender's 68030, unmodified from MacIIfx_MiSTer rtl/cpu/mc68030 at a93be9e
 # (GPL-3.0-or-later, see mc68030/LICENSE), and its LC II bus adapter. The
 # ROM paths are relative to the project folder. mc68030_lcii_ucode.memh is the
-# microcode with one word changed (see mc68030_lcii.sv).
+# microcode with two changes (see mc68030_lcii.sv).
 set_global_assignment -name SOURCE_FILE        [file join $::quartus(qip_path) mc68030/rom/mc68030_decode.memh ]
 set_global_assignment -name SOURCE_FILE        [file join $::quartus(qip_path) mc68030_lcii_ucode.memh ]
 set_global_assignment -name SYSTEMVERILOG_FILE [file join $::quartus(qip_path) mc68030/mc68030_pkg.sv ]

@@ -73,10 +73,13 @@ module mc68030_lcii (
 	wire        iack  = (fc == 3'b111) && (addr[19:16] == 4'hF);
 	wire        ready;
 
-	// The microcode differs from Bender's in one word, at $6B6: a PMOVE to TC,
+	// The microcode differs from Bender's in two places. At $6B6, a PMOVE to TC,
 	// SRP or CRP goes on with the instructions already prefetched, as a real
 	// 68030 does, instead of fetching them again. The LC II ROM turns the MMU on
 	// from a page the new map leaves out, with a prefetched JMP to get away.
+	// At $32A, $332 and $6D3-$6FC, a bit field in memory is read and written
+	// with only the bytes it covers, not always four. The IIe card's driver uses
+	// BFINS on card registers, and the next ones along must not be touched.
 	mc68030_top #(
 `ifdef VERILATOR   // simulation runs in verilator/, Quartus in the project folder
 		.DECODE_HEX ("../rtl/cpu/mc68030/rom/mc68030_decode.memh"),

@@ -62,7 +62,12 @@ for n, window in enumerate((0xFE000000, 0x00E00000, 0xFEE00000)):
             step(0x300 + n * 0x10 + (call == 'check') * 2 + bank // 8)
             emit(f'7e{bank:02x} 3c3c {0x1234 + n * 0x2222 + bank * 0x111:04x}')
             branch('6100', call)
-emit('4ef9 00a00600')
+step(0x380)                                             # BFINS keeps to one byte
+emit('177c 0008 000d 377c 1234 001c 7002 efeb 0182 000d 0c2b 000a 000d')
+branch('6600', 'fail')
+emit('0c6b 1234 001c')                                  # index not touched
+branch('6600', 'fail')
+emit('422b 000d 4ef9 00a00600')
 
 label('fail')
 emit('31c1 2002 31c2 2004 4ef9 00a00700')
