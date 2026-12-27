@@ -149,7 +149,7 @@ set_multicycle_path -hold  -end 1 -to [get_keepers {*periph_din_reg*}]
 # Declare it asynchronous to everything else, exactly like pll_hdmi/pll_audio.
 #
 # The deliberate clk_sys<->clk_vid crossings this blesses are all safe by
-# construction: (a) dual-clock M10Ks (vram_bram framebuffer, ariel palette —
+# construction: (a) dual-clock M10Ks (DDR3 line cache, ariel palette —
 # no timed cross-port arc), (b) 2FF *_meta synchronizers (config into the
 # video module, video-domain reset, VBL/HBL back into clk_sys), and (c) the
 # quasi-static words_per_line bus into addrController's VRAM write packing —
@@ -215,3 +215,22 @@ set_input_delay  -clock sdram_clk -min 2.5 [get_ports {SDRAM_DQ[*]}]
 set SDRAM_OUT [get_ports {SDRAM_A[*] SDRAM_BA[*] SDRAM_DQ[*] SDRAM_DQMH SDRAM_DQML SDRAM_nCAS SDRAM_nRAS SDRAM_nWE SDRAM_nCS}]
 set_output_delay -clock sdram_clk -max  2.0 $SDRAM_OUT
 set_output_delay -clock sdram_clk -min -0.8 $SDRAM_OUT
+
+# Ethernet mailbox bridge (ddram_cdc pds_bridge, clk_sys -> clk_mem).
+# Payloads stay held across the toggle round
+# trip, so their paths get a bounded delay instead of a full cut.
+set ethernet_cdc [get_registers -nowarn {*pds_bridge|*}]
+if {[get_collection_size $ethernet_cdc] != 0} {
+    set_false_path -to [get_registers {*pds_bridge|request_meta *pds_bridge|acknowledge_meta}]
+    set ethernet_command [get_registers {*pds_bridge|command_payload[*]}]
+    set ethernet_command_regs [get_registers {*pds_bridge|reading *pds_bridge|address[*] *pds_bridge|writedata[*] *pds_bridge|byteenable[*]}]
+    set ethernet_response [get_registers {*pds_bridge|response_payload[*]}]
+    set ethernet_response_regs [get_registers {*pds_bridge|source_readdata[*]}]
+    foreach endpoint [list $ethernet_command $ethernet_command_regs $ethernet_response $ethernet_response_regs] {
+        if {[get_collection_size $endpoint] == 0} {error "Ethernet CDC payload endpoints missing"}
+    }
+    set_max_delay 30.0 -from $ethernet_command -to $ethernet_command_regs
+    set_false_path -hold -from $ethernet_command -to $ethernet_command_regs
+    set_max_delay 30.0 -from $ethernet_response -to $ethernet_response_regs
+    set_false_path -hold -from $ethernet_response -to $ethernet_response_regs
+}

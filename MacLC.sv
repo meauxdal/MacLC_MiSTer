@@ -27,23 +27,27 @@ module emu
 	// USER_OUT is driven by the mt32pi instance (user-port MIDI + I2C);
 	// unused user-port pins are held at '1 inside sys/mt32pi.sv.
 
-	// DDR3 port: wholly owned by the PDS Ethernet card's shared-memory mailbox
-	// (rtl/pds/pds_enet.sv — Main's mac_eth service serves the other side).
-	// Single clock domain: the mailbox runs in clk_sys.
-	assign DDRAM_CLK      = clk_sys;
-	assign DDRAM_BURSTCNT = pds_mem_burst;
-	assign DDRAM_ADDR     = pds_mem_addr;
-	assign DDRAM_DIN      = pds_mem_wdata;
-	assign DDRAM_BE       = pds_mem_be;
-	assign DDRAM_RD       = pds_mem_rd;
-	assign DDRAM_WE       = pds_mem_we;
+	// The framebuffer and PDS Ethernet mailbox share DDR3.
 	wire [28:0] pds_mem_addr;
 	wire  [7:0] pds_mem_burst, pds_mem_be;
 	wire        pds_mem_rd, pds_mem_we;
 	wire [63:0] pds_mem_wdata;
 	assign {SD_SCK, SD_MOSI, SD_CS} = 'Z;
 
-	assign LED_USER  = dio_download || (disk_act ^ |diskMotor);
+    wire iie_diagnostic_boundary, iie_diagnostic_fault;
+    wire [271:0] iie_debug_status;
+    wire [127:0] iie_drive_debug;
+    wire [95:0] iie_scan_debug;
+    reg [24:0] iie_diagnostic_ticks = 0;
+    always @(posedge clk_sys) begin
+        if (!pll_locked || (!iie_diagnostic_boundary && !iie_diagnostic_fault))
+            iie_diagnostic_ticks <= 0;
+        else
+            iie_diagnostic_ticks <= iie_diagnostic_ticks + 25'd1;
+    end
+    assign LED_USER = iie_diagnostic_fault ? iie_diagnostic_ticks[21] :
+                      iie_diagnostic_boundary ? iie_diagnostic_ticks[24] :
+                      dio_download || (disk_act ^ |diskMotor);
 	assign LED_DISK  = 0;
 	assign LED_POWER = 0;
 	assign BUTTONS   = 0;
@@ -88,6 +92,8 @@ module emu
 		"SC1,IMGVHDHDA,Disk (ID 1);",
 		"SC4,ISOTO*CUEBINCHD,CD-ROM (ID 3);",
 		"S6,DSKIMG,Floppy;",
+		"S8,WOZDSKDO PO NIB2MG,IIe 5.25 Drive 1;",
+		"H4S9,WOZDSKDO PO NIB2MG,IIe 5.25 Drive 2;",
 		"F0,ROM,Load ROM;",
 		"-;",
 		"O4,Memory,2 MB,10 MB;",
@@ -95,6 +101,7 @@ module emu
 		"-;",
 		"P1,Machine;",
 		"P2,Video;",
+		"P3,Apple IIe Card;",
 		"P4,Audio;",
 		"P5,Advanced;",
 		"-;",
@@ -109,6 +116,19 @@ module emu
 		"P2OA,Monitor,640x480 VGA,512x384 12in;",
 		"P2O78,Aspect ratio,Original,Full Screen,[ARC1],[ARC2];",
 		"P2OCD,Scale,Normal,V-Integer,Narrower HV-Integer,Wider HV-Integer;",
+
+		"P3-;",
+		"P3RF,Warm Reset (Ctrl-Reset);",
+		"P3RG,Restart IIe (Ctrl-Cmd-Reset);",
+		"P3RH,Option Panel (Ctrl-Cmd-Esc);",
+		"P3-;",
+		"P3OP,Y-cable,Drive + joystick,Two drives;",
+		"P3OK,ROM mapping,Automatic,Runtime;",
+`ifdef USE_IIE_OVERLAY
+		"P3O9,Trial overlay,On,Off;",
+`else
+		"P3O9,Drive and Caps LEDs,On,Off;",
+`endif
 
 		"P4-,MT32-pi;",
 		"P4OO,Use MT32-pi,Yes,No;",
@@ -146,6 +166,8 @@ module emu
 		"MT32-pi: MT-32 v2,",
 		"MT32-pi: CM-32L,",
 		"MT32-pi: Unknown mode;",
+		"JN,Button 1,Button 2;",
+		"jn,A,B;",
 		"V,v",`BUILD_DATE
 	};
 
@@ -221,7 +243,8 @@ module emu
 	reg [31:0] cfg = 0;
 	always @(posedge clk_sys) if (~n_reset) cfg <= status;
 	// Settings that wait for reset; excludes unused bits and momentary actions.
-	localparam [31:0] CFG_MASK = 32'hFDCC4410;
+	localparam [31:0] CFG_MASK = 32'hFFCC4410;
+	wire iie_two_drives = cfg[25];
 	// A PRAM image mounted from the OSD while the guest runs also waits for
 	// reset (see pram_mount_deferred in the PRAM block).
 	wire osd_pending = |((status ^ cfg) & CFG_MASK) | pram_mount_deferred;
@@ -238,16 +261,13 @@ module emu
 	// had, so a user's saved mounts (config/MacLC.sN) still resolve after the
 	// upgrade. Do not renumber these to "tidy up".
 	localparam VD_FLOPPY_INT = 6;      // floppy image -> hps_io slot 6
-	localparam VDNUM      = 7;         // total hps_io block devices
+	localparam VD_SPARE   = 7;         // unused: shares bit 7 with read-only
+	localparam VD_IIE_DRIVE1 = 8;      // IIe card external 5.25 WOZ, drive 1
+	localparam VD_IIE_DRIVE2 = 9;      // IIe card external 5.25 WOZ, drive 2
+	localparam VDNUM      = 10;        // total hps_io block devices
 
-	// WHY VDNUM STOPS AT 7. Main notifies a mount with one word,
-	// (1 << slot) | 0x80-if-read-only, and hps_io decodes img_mounted from
-	// io_din[VDNUM-1:0] and img_readonly from io_din[7]. Past 7, bit 7 is
-	// both the read-only flag and slot 7, so every read-only mount anywhere
-	// pulses img_mounted[7]: a loader then starts on a slot with no image,
-	// Main serves zero blocks, and the write address wraps over guest RAM.
-	// Slot 8 dodges that but needs Main to send the word 16-bit. At VDNUM 7
-	// neither hazard exists and the stock Main is enough.
+	// Slots 8 and 9 require 16-bit mount notices from Main.
+	// Slot 7 doubles as the read-only flag and must stay unused.
 
 	// the status register is controlled by the on screen display (OSD)
 	wire [31:0] status;
@@ -259,11 +279,23 @@ module emu
 	wire  [VDNUM-1:0] sd_wr;
 	wire  [VDNUM-1:0] sd_ack;
 	// hps_io drives [12:0] (AW=12 in WIDE mode); [7:0] serves every 512-byte
-	// consumer, [12:8] reach the CD whole-frame burst path (2352 B/txn).
+	// consumer, [12:8] reach the CD whole-frame burst path (2352 B/txn) and
+	// the IIe drives' multi-block track reads.
 	wire           [12:0] sd_buff_addr;
 	wire           [15:0] sd_buff_dout;
 	wire           [15:0] sd_buff_din[VDNUM];
 	wire                  sd_buff_wr;
+	// Blocks-1 per request. Only the IIe 5.25 drives ask for more than one
+	// (whole WOZ tracks); every other slot stays single-block.
+	wire            [5:0] sd_blk_cnt[VDNUM];
+	wire           [11:0] iie_sd_blk_cnt;
+	genvar sd_blk_g;
+	generate
+		for (sd_blk_g = 0; sd_blk_g < VDNUM; sd_blk_g = sd_blk_g + 1) begin : sd_blk
+			assign sd_blk_cnt[sd_blk_g] = sd_blk_g == VD_IIE_DRIVE1 ? iie_sd_blk_cnt[5:0] :
+			                              sd_blk_g == VD_IIE_DRIVE2 ? iie_sd_blk_cnt[11:6] : 6'd0;
+		end
+	endgenerate
 	wire  [VDNUM-1:0] img_mounted;
 	wire           [63:0] img_size;
 	wire                  img_readonly;   // valid only at the active img_mounted bit
@@ -326,6 +358,8 @@ module emu
 	wire        cd_enable  = ~cfg[18];
 	wire        ioctl_write;
 	reg         ioctl_wait = 0;
+	wire [31:0] joystick_0;
+	wire [15:0] joystick_l_analog_0;
 	wire [10:0] ps2_key;
 	wire [24:0] ps2_mouse;
 	wire        capslock;
@@ -599,14 +633,15 @@ module emu
 		.buttons(buttons),
 		.status(status),
 		// Menumask: 0 = no pending changes; 1 = MT32-pi off; 2 = Munt ROM
-		// hidden (off or FluidSynth); 3 = SoundFont hidden (off or Munt).
-		.status_menumask({12'd0, status[24] | ~status[26], status[24] | status[26], status[24], osd_pending}),
+		// hidden (off or FluidSynth); 3 = SoundFont hidden (off or Munt); 4 = drive 2 hidden.
+		.status_menumask({11'd0, ~iie_two_drives, status[24] | ~status[26], status[24] | status[26], status[24], osd_pending}),
 
 		// MT32-pi "Show Info = Yes" OSD popup (CONF_STR "I," strings, 1-based)
 		.info_req(mt32_info_req),
 		.info({4'd0, mt32_info_disp}),
 
 		.sd_lba(sd_lba),
+		.sd_blk_cnt(sd_blk_cnt),
 		.sd_rd(sd_rd),
 		.sd_wr(sd_wr),
 		.sd_ack(sd_ack),
@@ -629,6 +664,8 @@ module emu
 
 		.TIMESTAMP(TIMESTAMP),
 
+		.joystick_0(joystick_0),
+		.joystick_l_analog_0(joystick_l_analog_0),
 		.ps2_key(ps2_key),
 		.ps2_kbd_led_use(3'b001),
 		.ps2_kbd_led_status({2'b00, capslock}),
@@ -641,14 +678,11 @@ module emu
 		.uart_mode(uart_mode)
 	);
 
-	assign CLK_VIDEO = clk_vid;
-	assign CE_PIXEL  = v8_ce_pix;   // constant 1 now (pix_ce tied high below)
-
-	// Video Output — V8 video with the MT32-pi LCD overlay composited on the
-	// FINAL VGA_R/G/B (works in the release HUD-off fit). ao486 convention:
-	// inside the LCD box the video dims to the low 6 bits and the white text
-	// pixel is OR'd into the top 2 bits. mt32_lcd_en/pix are generated on
-	// clk_vid inside sys/mt32pi.sv — same domain as this mux.
+	// Video Output — V8 video, then the MT32-pi LCD overlay (ao486
+	// convention: inside the LCD box the video dims to the low 6 bits and the
+	// white text pixel is OR'd into the top 2 bits; mt32_lcd_en/pix are on
+	// clk_vid inside sys/mt32pi.sv), then the debug HUD, then the IIe status
+	// overlay.
 	wire       mt32_lcd   = mt32_lcd_en & mt32_lcd_on;
 	wire [7:0] mt32_vga_r = mt32_lcd ? {{2{mt32_lcd_pix}}, v8_vga_r[7:2]} : v8_vga_r;
 	wire [7:0] mt32_vga_g = mt32_lcd ? {{2{mt32_lcd_pix}}, v8_vga_g[7:2]} : v8_vga_g;
@@ -657,19 +691,86 @@ module emu
 	// Debug HUD (see the USE_DBG_HUD block near the probe deck): binary
 	// pixel-strip overlay, BOTTOM-left corner, video-only (input untouched).
 	// HUD keeps precedence over the MT32-pi overlay when enabled.
-	assign VGA_R  = hud_on_q ? hud_px : mt32_vga_r;
-	assign VGA_G  = hud_on_q ? hud_px : mt32_vga_g;
-	assign VGA_B  = hud_on_q ? hud_px : mt32_vga_b;
+	wire [7:0] hud_vga_r = hud_on_q ? hud_px : mt32_vga_r;
+	wire [7:0] hud_vga_g = hud_on_q ? hud_px : mt32_vga_g;
+	wire [7:0] hud_vga_b = hud_on_q ? hud_px : mt32_vga_b;
 `else
-	assign VGA_R  = mt32_vga_r;
-	assign VGA_G  = mt32_vga_g;
-	assign VGA_B  = mt32_vga_b;
+	wire [7:0] hud_vga_r = mt32_vga_r;
+	wire [7:0] hud_vga_g = mt32_vga_g;
+	wire [7:0] hud_vga_b = mt32_vga_b;
 `endif
-	assign VGA_DE = v8_de;
-	assign VGA_VS = v8_vsync;
-	assign VGA_HS = v8_hsync;
-	assign VGA_F1 = 0;
-	assign VGA_SL = 0;
+
+    wire [23:0] native_rgb;
+    wire [1:0] iie_motor, iie_activity;
+    wire iie_display;
+`ifdef USE_IIE_OVERLAY
+    iie_status_overlay iie_status (
+        .clk_sys(clk_sys), .clk_vid(clk_vid), .reset(!pll_locked),
+        .enable_sys(!status[9]),
+        .ce_pixel(v8_ce_pix), .de(v8_de), .vblank(v8_vblank), .status_sys(iie_debug_status),
+        .pvia_sys({pvia_ram_config_out, pvia_video_config}),
+        .drive_sys(iie_drive_debug), .scan_sys(iie_scan_debug),
+        .red_in(hud_vga_r), .green_in(hud_vga_g), .blue_in(hud_vga_b),
+        .red_out(native_rgb[23:16]), .green_out(native_rgb[15:8]), .blue_out(native_rgb[7:0])
+    );
+`else
+    iie_led_overlay iie_leds (
+        .clk_sys(clk_sys), .clk_vid(clk_vid), .reset_sys(!pll_locked_s),
+        .enable(!status[9]), .motor(iie_motor), .activity(iie_activity), .capslock(capslock),
+        .ce_pixel(v8_ce_pix), .de(v8_de), .vblank(v8_vblank), .iie_mode(iie_display),
+        .rgb_in({hud_vga_r, hud_vga_g, hud_vga_b}), .rgb_out(native_rgb)
+    );
+`endif
+
+    // ---- DDR3 PORT --------------------------------------------------------
+    wire [28:0] vram_ddr_address;
+    wire  [7:0] vram_ddr_burstcount, vram_ddr_byteenable;
+    wire [63:0] vram_ddr_writedata, vram_ddr_readdata;
+    wire        vram_ddr_read, vram_ddr_write;
+    wire        vram_ddr_waitrequest, vram_ddr_readdatavalid;
+
+    assign CLK_VIDEO = clk_vid;
+    assign CE_PIXEL = v8_ce_pix;
+    assign {VGA_R, VGA_G, VGA_B} = native_rgb;
+    assign VGA_DE = v8_de;
+    assign VGA_VS = v8_vsync;
+    assign VGA_HS = v8_hsync;
+    assign VGA_F1 = 0;
+    assign VGA_SL = 0;
+
+    // Cross the Ethernet mailbox from clk_sys to the framebuffer clock.
+    wire [28:0] pds_ddr_address;
+    wire [63:0] pds_ddr_writedata, pds_ddr_readdata;
+    wire  [7:0] pds_ddr_byteenable;
+    wire        pds_ddr_read, pds_ddr_write, pds_ddr_waitrequest, pds_ddr_readdatavalid;
+    wire [63:0] pds_mem_rdata;
+    wire        pds_mem_busy, pds_mem_rvalid;
+    ddram_cdc pds_bridge (
+        .clk_source(clk_sys), .reset_source(~pll_locked_s | RESET), .clk_mem(clk_mem),
+        .source_address(pds_mem_addr), .source_writedata(pds_mem_wdata), .source_byteenable(pds_mem_be),
+        .source_read(pds_mem_rd), .source_write(pds_mem_we), .source_waitrequest(pds_mem_busy),
+        .source_readdatavalid(pds_mem_rvalid), .source_readdata(pds_mem_rdata),
+        .address(pds_ddr_address), .writedata(pds_ddr_writedata), .byteenable(pds_ddr_byteenable),
+        .read(pds_ddr_read), .write(pds_ddr_write), .waitrequest(pds_ddr_waitrequest),
+        .readdatavalid(pds_ddr_readdatavalid), .readdata(pds_ddr_readdata)
+    );
+    ddr_arbiter #(.DW(64), .AW(29)) ddr_arb (
+        .clk(clk_mem), .inhibit(1'b0),
+        .a_address(pds_ddr_address), .a_burstcount(8'd1),
+        .a_writedata(pds_ddr_writedata), .a_byteenable(pds_ddr_byteenable),
+        .a_read(pds_ddr_read), .a_write(pds_ddr_write),
+        .a_waitrequest(pds_ddr_waitrequest), .a_readdatavalid(pds_ddr_readdatavalid),
+        .a_readdata(pds_ddr_readdata),
+        .b_address(vram_ddr_address), .b_burstcount(vram_ddr_burstcount),
+        .b_writedata(vram_ddr_writedata), .b_byteenable(vram_ddr_byteenable),
+        .b_read(vram_ddr_read), .b_write(vram_ddr_write),
+        .b_waitrequest(vram_ddr_waitrequest), .b_readdatavalid(vram_ddr_readdatavalid),
+        .b_readdata(vram_ddr_readdata),
+        .address(DDRAM_ADDR), .burstcount(DDRAM_BURSTCNT), .writedata(DDRAM_DIN),
+        .byteenable(DDRAM_BE), .read(DDRAM_RD), .write(DDRAM_WE),
+        .waitrequest(DDRAM_BUSY), .readdatavalid(DDRAM_DOUT_READY), .readdata(DDRAM_DOUT)
+    );
+    assign DDRAM_CLK = clk_mem;
 
 	// ------------------------------------------------------------------------
 	// Dedicated pixel clock (pll_video) — true per-monitor scanout rates.
@@ -718,10 +819,12 @@ module emu
 		.reconfig_from_pll(reconfig_from_pll)
 	);
 
+	wire v8_iie_video;  // IIe 560x384 display mode, assigned at the PseudoVIA wiring below
 	// C0 counter value per monitor: {[22:18] counter#=0, [17] odd-div,
 	// [16] bypass, [15:8] high count, [7:0] low count} — layout per
 	// sys/pll_cfg/altera_pll_reconfig_core.v:557-569.
-	wire [31:0] pix_c0 = (v8_monitor_id == 4'h2) ? 32'h00021716 :  // /45 = 15.664 MHz
+	wire [31:0] pix_c0 = (v8_monitor_id == 4'h2 && v8_iie_video) ? 32'h00021514 :  // /41 = 17.192 MHz, IIe 560x384 on 12" RGB
+	                     (v8_monitor_id == 4'h2) ? 32'h00021716 :  // /45 = 15.664 MHz
 	                     (v8_monitor_id == 4'h1) ? 32'h00000606 :  // /12 = 58.742 MHz
 	                                               32'h00000E0E;   // /28 = 25.175 MHz
 	// Reconfig QUIET WINDOW (2026-08-08, the "out of range / V-80 on this
@@ -839,6 +942,8 @@ module emu
 	// The 10MB path is not yet verified — see docs and addrController_top.v.
 	wire [7:0] configRAMSize = cfg[4] ? 8'hE4 : 8'h24; // 1=10MB (2MB board + 4MB+4MB SIMM), 0=2MB (board only)
 	wire [7:0] pvia_ram_config_out;   // Active RAM config from pseudovia
+	// PseudoVIA $01 bit 0: IIe Startup sets it on display entry and clears it on exit (Startup CODE-1 $4216). Selects the V8 560x384 IIe mode.
+	assign v8_iie_video = pvia_ram_config_out[0];
 	wire       pvia_ram_configured;   // ROM has programmed V8 RAM config ($0 mirror enable)
 				  
 	// Serial Ports
@@ -851,6 +956,10 @@ module emu
 	// V8 Video system wires
 	wire v8_hsync, v8_vsync, v8_hblank, v8_vblank, v8_de;
 	wire v8_ce_pix;
+    wire v8_native_line, v8_native_frame;
+    wire [9:0] v8_native_width;
+    assign iie_display = v8_native_width == 10'd560;
+    wire [8:0] v8_native_height;
 	wire [7:0] v8_vga_r, v8_vga_g, v8_vga_b;
 	wire [7:0] ariel_pixel_addr;
 	wire [23:0] ariel_palette_data;
@@ -900,7 +1009,7 @@ module emu
 	// path runs in the fixed 24.576 MHz CLK_AUDIO domain; the LCD-overlay
 	// raster tracker runs on clk_vid (live video inputs below) and its box is
 	// composited into the final VGA_R/G/B at the video output above.
-	// Audio page settings (cfg[31:24]) apply on reset. "Show info"
+	// MT32-pi settings (cfg[31:26] and cfg[24]) apply on reset. "Show info"
 	// (cfg[23:22]) selects the readout: 1=Yes → framework OSD info popup,
 	// 2/3=LCD-On/LCD-Auto → LCD overlay.
 	wire [15:0] mt32_i2s_l, mt32_i2s_r;
@@ -1011,6 +1120,16 @@ module emu
 	// RAM/ROM
 	wire _romOE;
 	wire _ramOE, _ramWE;
+
+	// The IIe backend survives warm Mac resets.
+	wire iie_card_claim_raw;
+	wire iie_card_claim = iie_card_claim_raw && !_cpuAS && cpuFC != 3'b111;
+	wire iie_card_dtack_n;
+	wire [15:0] iie_card_read_data;
+	wire iie_rom_oe_raw, iie_ram_oe_raw, iie_ram_we_raw;
+	assign _romOE = iie_rom_oe_raw || iie_card_claim;
+	assign _ramOE = iie_ram_oe_raw || iie_card_claim;
+	assign _ramWE = iie_ram_we_raw || iie_card_claim;
 	wire _memoryUDS, _memoryLDS;
 	wire dioBusControl;
 	wire cpuBusControl;
@@ -1210,13 +1329,14 @@ module emu
 		.mem_we    (pds_mem_we),
 		.mem_wdata (pds_mem_wdata),
 		.mem_be    (pds_mem_be),
-		.mem_rdata (DDRAM_DOUT),
-		.mem_rvalid(DDRAM_DOUT_READY),
-		.mem_busy  (DDRAM_BUSY)
+		.mem_rdata (pds_mem_rdata),
+		.mem_rvalid(pds_mem_rvalid),
+		.mem_busy  (pds_mem_busy)
 	);
 
-	assign      _cpuVPA = fc7_iack ? 1'b0 : ((fc7_berr || slot_space || pds_card_sel) ? 1'b1 : ~(!_cpuAS && cpuAddr[23:21] == 3'b111 && !selectVRAM && !selectSCSIDMA));
+	assign      _cpuVPA = fc7_iack ? 1'b0 : ((fc7_berr || slot_space || pds_card_sel || iie_card_claim) ? 1'b1 : ~(!_cpuAS && cpuAddr[23:21] == 3'b111 && !selectVRAM && !selectSCSIDMA));
 	assign      _cpuDTACK = fc7_berr ? 1'b1 :
+	                        iie_card_claim ? iie_card_dtack_n :
 	                        icache_hit ? 1'b0 :        // fetch-cache hit answers now
 	                        pds_card_sel ? ~pds_card_ack :
 	                        (slot_space && !_cpuAS) ? 1'b0 :
@@ -1361,8 +1481,8 @@ module emu
 		.as_n       ( _cpuAS ),
 		.rw         ( _cpuRW ),
 		.fc         ( cpuFC ),
-		.cacheable  ( selectRAM || selectROM ),
-		.snoopable  ( selectRAM ),
+		.cacheable  ( !iie_card_claim && (selectRAM || selectROM) ),
+		.snoopable  ( !iie_card_claim && selectRAM ),
 		.mem_din    ( dataControllerDataOut ),
 		.hit        ( icache_hit ),
 		.hit_data   ( icache_data ),
@@ -1400,7 +1520,8 @@ module emu
 	                       (cpuAddr[23:21] == 3'b111) && !selectVRAM && !selectSCSIDMA;
 	reg [15:0] periph_din_reg;
 	always @(posedge clk_sys) periph_din_reg <= dataControllerDataOut;
-	wire [15:0] cpu_din_muxed = pds_card_sel   ? pds_dout :
+	wire [15:0] cpu_din_muxed = iie_card_claim ? iie_card_read_data :
+	                            pds_card_sel   ? pds_dout :
 	                            slot_space     ? 16'hFFFF :
 	                            icache_hit     ? icache_data :
 	                            vpa_periph_read ? periph_din_reg :
@@ -1452,13 +1573,13 @@ module emu
 				.addr_early ( tg68_a_early )
 			);
 	
-	// On-chip framebuffer (BRAM): packed CPU VRAM write mirror (port A) +
-	// video scanline read (port B).
+	// DDR3 framebuffer write mirror and scanline read port.
 	wire [10:0] v8_words_per_line;
 	wire [17:0] vram_bram_waddr;
 	wire        vram_bram_we;
 	wire [17:0] v8_vram_raddr;
 	wire [15:0] v8_vram_rdata;
+	wire [17:0] v8_fetch_base;   // packed base of the line being prefetched
 
 	// Forward declarations: assigned with the rest of the disk-mount state
 	// further down; needed here for addrController's flp_present gate.
@@ -1479,7 +1600,7 @@ module emu
 		._cpuRW(_cpuRW),
 		._cpuAS(_cpuAS),
 		.cpuFC(cpuFC),
-		.pds_claim(pds_card_sel),
+		.pds_claim(pds_card_sel || iie_card_claim),
 		.ram_config(pvia_ram_config_out),
 		.ram_config_phys(configRAMSize),   // PHYSICAL SIMM size — was unconnected (=0),
 		                                   // so the 10MB SIMM was invisible and the Mac
@@ -1489,9 +1610,9 @@ module emu
 		.memoryLatch(memoryLatch),
 		._memoryUDS(_memoryUDS),
 		._memoryLDS(_memoryLDS),
-		._romOE(_romOE),
-		._ramOE(_ramOE),
-		._ramWE(_ramWE),
+		._romOE(iie_rom_oe_raw),
+		._ramOE(iie_ram_oe_raw),
+		._ramWE(iie_ram_we_raw),
 		.dioBusControl(dioBusControl),
 		.cpuBusControl(cpuBusControl),
 		.flp_guard(flp_guard),
@@ -2108,6 +2229,7 @@ module emu
 		// Configuration
 		.video_mode(v8_video_mode),
 		.monitor_id(v8_monitor_id),
+		.iie_mode(v8_iie_video),
 
 		// Test / diagnostic controls — disabled (OSD test options removed).
 		.test_bypass_vram(1'b0),
@@ -2123,6 +2245,8 @@ module emu
 		.vga_b(v8_vga_b),
 		.de(v8_de),
 		.ce_pix(v8_ce_pix),
+		.native_line_start(v8_native_line), .native_frame_start(v8_native_frame),
+		.native_width(v8_native_width), .native_height(v8_native_height),
 
 		// Palette Interface (Connected to Ariel RAMDAC)
 		.palette_addr(ariel_pixel_addr),
@@ -2130,22 +2254,39 @@ module emu
 
 		.words_per_line(v8_words_per_line),
 		.vram_raddr(v8_vram_raddr),
-		.vram_rdata(v8_vram_rdata)
+		.vram_rdata(v8_vram_rdata),
+		.fetch_base(v8_fetch_base)
 	);
 
-	// On-chip framebuffer (BRAM). CPU VRAM writes land on port A (clk_sys);
-	// video reads port B in the pixel-clock domain — the CDC lives inside the
-	// dual-clock M10K primitive.
-	vram_bram vram_fb(
-		.a_clk(clk_sys),
-		.b_clk(clk_vid),
-		.a_addr(vram_bram_waddr),
-		.a_din(memoryDataOut),
-		.a_be({~_cpuUDS, ~_cpuLDS}),
-		.a_we(vram_bram_we),
-		.a_dout(),                 // CPU reads still come from SDRAM (dropped later)
-		.b_addr(v8_vram_raddr),    // video scanline prefetch
-		.b_dout(v8_vram_rdata)
+	// Framebuffer in HPS DDR3 at byte 0x21C00000
+	// with a two-line M10K cache for the scanout; same write strobe and the
+	// same one-clock read latency as vram_bram.  See rtl/vram_ddr3.sv.
+	wire       vram_wq_overflow;
+	wire [9:0] vram_wq_peak;
+	vram_ddr3 vram_fb(
+		.clk_sys(clk_sys),
+		.cpu_addr(vram_bram_waddr),
+		.cpu_din(memoryDataOut),
+		.cpu_be({~_cpuUDS, ~_cpuLDS}),
+		.cpu_we(vram_bram_we),
+		.clk_vid(clk_vid),
+		.reset_vid(vidrst_s),
+		.vid_base(v8_fetch_base),
+		.vid_wpl(v8_words_per_line),
+		.vid_raddr(v8_vram_raddr),
+		.vid_rdata(v8_vram_rdata),
+		.clk_mem(clk_mem),
+		.ddr_address(vram_ddr_address),
+		.ddr_burstcount(vram_ddr_burstcount),
+		.ddr_writedata(vram_ddr_writedata),
+		.ddr_byteenable(vram_ddr_byteenable),
+		.ddr_read(vram_ddr_read),
+		.ddr_write(vram_ddr_write),
+		.ddr_waitrequest(vram_ddr_waitrequest),
+		.ddr_readdatavalid(vram_ddr_readdatavalid),
+		.ddr_readdata(vram_ddr_readdata),
+		.wq_overflow(vram_wq_overflow),
+		.wq_peak(vram_wq_peak)
 	);
 
 	// ASC sample outputs (Commit C will route to AUDIO_L/R)
@@ -2356,7 +2497,8 @@ module emu
 		.selectUnmapped(selectUnmapped),
 		
 		// peripherals
-		.ps2_key(ps2_key), 
+		.ps2_key(ps2_key),
+		.osd_chord(status[17:15]),
 		.capslock(capslock),
 		.ps2_mouse(ps2_mouse),
 		// serial uart
@@ -2632,6 +2774,15 @@ module emu
 	wire        flp_int_sdw_busy;
 	wire        flp_sdw_wr;
 	wire        flp_mem_req, flp_mem_ack;
+
+	// Card and floppy share the native port through locked ownership.
+	wire iie_native_req;
+	wire iie_native_we;
+	wire [23:0] iie_native_addr;
+	wire [15:0] iie_native_din;
+	wire iie_native_ack;
+	wire [15:0] iie_native_dout;
+
 	wire [23:0] flp_mem_addr;
 	wire [15:0] flp_mem_dout;
 	floppy_sd_writer floppy_sd_writer_int
@@ -2682,8 +2833,10 @@ module emu
 		.reset  ( !pll_locked_s ),
 		.a_req  ( pds_eth_req  ), .a_we ( pds_eth_we ), .a_addr ( pds_eth_addr ),
 		.a_din  ( pds_eth_din  ), .a_ack ( pds_eth_ack ), .a_dout ( pds_eth_dout ),
-		.b_req  ( flp_mem_req  ), .b_we ( 1'b0 ),       .b_addr ( flp_mem_addr ),
-		.b_din  ( 16'd0 ),        .b_ack ( flp_mem_ack ), .b_dout ( flp_mem_dout ),
+		// Port b is the IIe card's native port, which also carries the
+		// floppy loader (card_native_port_mux inside the card platform).
+		.b_req  ( iie_native_req ), .b_we ( iie_native_we ), .b_addr ( iie_native_addr ),
+		.b_din  ( iie_native_din ), .b_ack ( iie_native_ack ), .b_dout ( iie_native_dout ),
 		.m_req  ( mem_eth_req  ), .m_we ( mem_eth_we ), .m_addr ( mem_eth_addr ),
 		.m_din  ( mem_eth_din  ), .m_ack ( mem_eth_ack ), .m_dout ( mem_eth_dout )
 	);
@@ -2874,7 +3027,7 @@ module emu
 	// value stays valid through the CPU FSM's late din_r latch.
 	// (The old `download_cycle ? 16'hffff` term — "so the screen is black
 	// during download" — was removed with the mux: video no longer reads
-	// SDRAM at all (BRAM framebuffer), and forcing $FFFF here corrupted any
+	// SDRAM at all (DDR3 framebuffer), and forcing $FFFF here corrupted any
 	// CPU read that happened to be sampled inside a download slot, which is
 	// the same defect class as the request mux itself.)
 	// ★ The floppy leg is GONE from this mux (2026-08-19) — it now reaches
@@ -3001,6 +3154,49 @@ module emu
 	end
 	wire sdram_reinit = (sdram_reinit_cnt != 0);
 
+    wire iie_memory_ready;
+    wire [22:0] iie_iwm_control;
+    wire [11:0] iie_iwm_drive;
+    maclc_iie_binding #(.IWM_BACKEND(1'b1)) iie_card (
+        .two_drives(iie_two_drives), .joystick(joystick_0[5:0]), .joystick_analog(joystick_l_analog_0),
+        .clk_sys(clk_sys), .clk_mem(clk_mem), .pll_locked(pll_locked),
+        .memory_ready(iie_memory_ready), .host_reset(!_cpuReset),
+        .pds_address(cpuAddr), .pds_fc(cpuFC), .pds_as_n(_cpuAS),
+        .pds_uds_n(_cpuUDS), .pds_lds_n(_cpuLDS), .pds_rw(_cpuRW), .pds_write_data(cpuDataOut),
+        .runtime_mode(status[20]), .debug_status(iie_debug_status), .diagnostic_boundary(iie_diagnostic_boundary), .diagnostic_fault(iie_diagnostic_fault),
+        .claim(iie_card_claim_raw), .dtack_n(iie_card_dtack_n),
+        .pds_read_data(iie_card_read_data),
+        .floppy_req(flp_mem_req), .floppy_addr(flp_mem_addr), .floppy_ack(flp_mem_ack), .floppy_data(flp_mem_dout),
+        .native_req(iie_native_req), .native_we(iie_native_we), .native_addr(iie_native_addr),
+        .native_din(iie_native_din), .native_ack(iie_native_ack), .native_dout(iie_native_dout),
+        .iwm_control(iie_iwm_control), .iwm_drive(iie_iwm_drive)
+    );
+
+    assign sd_lba[VD_SPARE]      = 32'd0;
+    assign sd_rd [VD_SPARE]      = 1'b0;
+    assign sd_wr [VD_SPARE]      = 1'b0;
+    assign sd_buff_din[VD_SPARE] = 16'd0;
+
+    wire iie_drive_active;
+    assign iie_motor = {iie_drive_active && iie_iwm_control[5] && iie_two_drives,
+                        iie_drive_active && !iie_iwm_control[5]};
+    assign iie_activity = sd_rd[VD_IIE_DRIVE2:VD_IIE_DRIVE1] | sd_wr[VD_IIE_DRIVE2:VD_IIE_DRIVE1];
+    card_iwm_backend #(.SWITCHABLE_DRIVE2(1'b1)) iie_drive (
+        .drive2_connected(iie_two_drives),
+        .clk(clk_sys), .cold_reset(!pll_locked_s),
+        .control(iie_iwm_control), .drive(iie_iwm_drive),
+        .write_protect(~cfg[14]), .active(iie_drive_active), .debug(iie_drive_debug), .scan_debug(iie_scan_debug),
+        .sd_lba({sd_lba[VD_IIE_DRIVE2], sd_lba[VD_IIE_DRIVE1]}),
+        .sd_rd({sd_rd[VD_IIE_DRIVE2], sd_rd[VD_IIE_DRIVE1]}),
+        .sd_wr({sd_wr[VD_IIE_DRIVE2], sd_wr[VD_IIE_DRIVE1]}),
+        .sd_ack({sd_ack[VD_IIE_DRIVE2], sd_ack[VD_IIE_DRIVE1]}), .sd_buff_addr(sd_buff_addr),
+        .sd_blk_cnt(iie_sd_blk_cnt),
+        .sd_buff_dout(sd_buff_dout),
+        .sd_buff_din({sd_buff_din[VD_IIE_DRIVE2], sd_buff_din[VD_IIE_DRIVE1]}),
+        .sd_buff_wr(sd_buff_wr),
+        .img_mounted({img_mounted[VD_IIE_DRIVE2], img_mounted[VD_IIE_DRIVE1]}),
+        .img_readonly(img_readonly), .img_size(img_size)
+    );
 	sdram sdram
 	(
 		// system interface
@@ -3008,6 +3204,7 @@ module emu
 		// re-init pulse above. Do NOT add any signal here that is held
 		// during the ROM download (see comment above for the history).
 		.init           ( !pll_locked || sdram_reinit ),
+		.memory_ready   ( iie_memory_ready ),
 		.clk_64         ( clk_mem                  ),
 		.clk_8          ( clk8                     ),
 

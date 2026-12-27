@@ -148,6 +148,21 @@ Note- this has not been fully tested yet.
 
 File transfer, CUE/BIN and CHD CD images, CD swapping and Ethernet need support in MiSTer's main executable. That support is upstream and ships in the official Main from **MiSTer_20261010** onward, so `update_all` or the standard updater is all you need — no custom binary. With an older Main the core still boots and runs; those features are simply unavailable.
 
+## Apple IIe Card
+
+Run Apple's IIe Startup software on the Mac. The **Apple IIe Card** menu
+provides reset and Option Panel shortcuts. Choose **Drive + joystick** or
+**Two drives** under **Y-cable**, then use **Apply and reset**.
+**Advanced > Floppy writes** also controls the IIe drives.
+
+**Before selecting a IIe disk**, use a Main_MiSTer build with 16-bit mount
+notices for slots 8 and 9, long extension filters and Mac LC disk conversion.
+Older versions can remount SCSI ID 0 when you select a IIe disk.
+
+For source builds, run `git submodule update --init rtl/Apple-IIe-Card`
+before opening `MacLC.qpf`. The [card repository](rtl/Apple-IIe-Card)
+provides the RTL and technical documentation.
+
 ## Floppy disk support
 
 **Floppy reading and writing work** — 800 KB GCR and 1.44 MB MFM. Mount images through the OSD's **Floppy** slot.
