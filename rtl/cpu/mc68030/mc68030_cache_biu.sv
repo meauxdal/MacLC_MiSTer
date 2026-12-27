@@ -578,6 +578,8 @@ module mc68030_cache_biu
 	logic        du_stage;
 	logic        du_ocs;
 	logic        du_nocbreq;
+	// A table walk's access, which goes on while a write's fault is pending
+	logic        du_pmmu;
 	logic [31:8] du_la_hi;
 	logic [31:0] du_pa;
 	logic  [2:0] du_fc;
@@ -826,7 +828,7 @@ module mc68030_cache_biu
 		dc_cpu_wr_data = dc_wr_lanes;
 		dc_cpu_inv_req = 1'b0;
 
-		if (!reset && ph_negedge40 && ce && !late_fault_valid && !dburst_busy) begin
+		if (!reset && ph_negedge40 && ce && (!late_fault_valid || d_is_pmmu) && !dburst_busy) begin
 			if ((du_state == DU_IDLE) && dmem_req && (dmem_op != MEM_NOP) && (!d_need_mmu || dmem_mmu_ok) &&
 			    d_is_wr && (d_is_postable_wr ? wpb_can_post : !wpb_valid)) begin
 				if (d_is_pmmu_wr) begin
@@ -1058,6 +1060,7 @@ module mc68030_cache_biu
 		du_stage            = 1'b0;
 		du_ocs              = 1'b0;
 		du_nocbreq          = 1'b0;
+		du_pmmu             = 1'b0;
 		du_la_hi            = 24'd0;
 		du_pa               = 32'd0;
 		du_fc               = 3'd0;
@@ -1456,7 +1459,7 @@ module mc68030_cache_biu
 			// ---------------------------------------------------------------
 			case (du_state)
 				DU_IDLE: begin
-					if (ph_negedge40 && ce && !late_fault_valid && dmem_req && (dmem_op != MEM_NOP)) begin
+					if (ph_negedge40 && ce && (!late_fault_valid || d_is_pmmu) && dmem_req && (dmem_op != MEM_NOP)) begin
 						if (d_is_rmw_rel) begin
 							rmw_cnt           <= 3'd0;
 							du_bus_rdata_q    <= 32'd0;
@@ -1468,6 +1471,7 @@ module mc68030_cache_biu
 							du_done_ready_q   <= 1'b1;
 							du_state          <= DU_WAIT_CE_CLR;
 						end else if ((!d_need_mmu || dmem_mmu_ok) && !dburst_busy) begin
+							du_pmmu <= d_is_pmmu;
 							if (dmem_op == MEM_WR_SUPV_DATA) begin
 								rmw_cnt <= 3'd0;
 							end
@@ -1656,7 +1660,7 @@ module mc68030_cache_biu
 				end
 
 				DU_BUS_REQ: begin
-					if (late_fault_valid) begin
+					if (late_fault_valid && !du_pmmu) begin
 						du_state <= DU_IDLE;
 					end
 				end
@@ -1785,8 +1789,9 @@ module mc68030_cache_biu
 							biu_owner          <= OWN_NONE;
 							dc_inflight_active <= 1'b0;
 
-							if (!biu_halt_gate && !late_fault_valid &&
-							    (wpb_valid || launch_from_if || launch_from_du)) begin
+							if (!biu_halt_gate &&
+							    (late_fault_valid ? (du_pmmu && launch_from_du)
+							                      : (wpb_valid || launch_from_if || launch_from_du))) begin
 								t_valid       <= 1'b1;
 								t_rw          <= launch_rw;
 								t_ciout       <= launch_ciout;
@@ -1993,9 +1998,11 @@ module mc68030_cache_biu
 									fault_snap_pa_hi_q <= t_pa_word[31:8];
 									wpb_valid          <= 1'b0;
 								end else if (biu_owner == OWN_DU) begin
-									fault_addr_out    <= {t_owner_la_hi, t_pa_word[7:2], t_cur_off};
-									fault_wdata_out   <= t_rw ? 32'd0 : mask_rem_wdata(t_active_wdata, t_total);
-									fault_ssw_out     <= {7'd0, 1'b1, t_rmc, t_rw, bytes_to_siz(t_total), 1'b0, t_fc};
+									if (!late_fault_valid) begin
+										fault_addr_out    <= {t_owner_la_hi, t_pa_word[7:2], t_cur_off};
+										fault_wdata_out   <= t_rw ? 32'd0 : mask_rem_wdata(t_active_wdata, t_total);
+										fault_ssw_out     <= {7'd0, 1'b1, t_rmc, t_rw, bytes_to_siz(t_total), 1'b0, t_fc};
+									end
 									rmw_cnt           <= 3'd0;
 									rmc_pin_q         <= 1'b0;
 									du_hit_is_part2_q <= (t_rw && du_two && du_stage);

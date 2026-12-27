@@ -1,4 +1,6 @@
-# Bender's 68030, unmodified from MacIIfx_MiSTer rtl/cpu/mc68030 at a93be9e
+# Bender's 68030 from MacIIfx_MiSTer rtl/cpu/mc68030 at a93be9e, with our fix
+# for two lock-ups on a posted write's bus error (sync_held_wpb_flt in
+# mc68030_top.sv, du_pmmu in mc68030_cache_biu.sv).
 # (GPL-3.0-or-later, see mc68030/LICENSE), and its LC II bus adapter. The
 # ROM paths are relative to the project folder. mc68030_lcii_ucode.memh is the
 # microcode with two changes (see mc68030_lcii.sv).

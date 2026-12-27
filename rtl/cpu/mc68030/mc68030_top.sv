@@ -1025,10 +1025,13 @@ module mc68030_top
 	wire sync_mmu_fault    = dmem_active && !dmem_no_atc && !lu_need_walk && (lu_fault_berr || lu_fault_wp);
 	wire sync_dmem_berr    = dmem_active && !dmem_is_phys && (eff_mem_op != MEM_IACK) &&
 	                         !cir_init_step && dmem_ready && dmem_berr;
-	wire sync_held_wpb_flt = uword_dmem_req && late_fault_valid && !in_bus_fault_q;
 	wire sync_ext_fault    = !in_bus_fault_q &&
 	                         ((need_ext16_now && (pipe_stage_c_fault || pipe_ext_flt_latched)) ||
 	                          (need_ext32_now && (pipe_stage_c_fault || pipe_stage_b_fault || pipe_ext_flt_latched)));
+	// While a posted write's fault is pending the BIU starts nothing, so an
+	// instruction that waits for extension words takes the fault here, as one
+	// that wants data does. (Bender's waited for ever.) A table walk ends first.
+	wire sync_held_wpb_flt = (uword_dmem_req || ext_stall || sync_ext_fault) && late_fault_valid && !in_bus_fault_q && !in_pmmu_walk;
 	wire movec_ill_trap    = is_ff_op && (uword.imm16 == 16'hE000) && !movec_rc_valid;
 	wire pmmu_ill_trap     = is_ff_op && (uword.imm16 == 16'hF000) && !pmmu_ext_legal;
 	wire pmmu_cfg_trap     = is_ff_op && (uword.imm16 == 16'hF001) && pmmu_cfg_err;
