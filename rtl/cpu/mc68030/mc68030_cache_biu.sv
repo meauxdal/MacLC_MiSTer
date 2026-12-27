@@ -848,18 +848,25 @@ module mc68030_cache_biu
 	wire        use_dc_ram_word  = du_hit_ready_q || (du_state == DU_P1_HIT_LAT);
 	wire [31:0] dc_raw_word      = use_dc_ram_word ? dc_ram_q : du_bus_rdata_q;
 	wire [31:0] dc_hit_extracted = extract_portion(dc_raw_word, du_hit_off_q, du_hit_nbytes_q);
-	wire [31:0] dc_hit_assembled = du_berr_q
-	                             ? (du_hit_is_part2_q ? {6'd0, 2'b11, du_part1_data} : 32'd0)
-	                             : (du_hit_is_part2_q
-	                                ? combine_portions(du_part1_data, dc_hit_extracted[23:0], du_hit_nbytes_q)
-	                                : dc_hit_extracted);
+	wire [31:0] dc_hit_assembled = du_hit_is_part2_q
+	                             ? combine_portions(du_part1_data, dc_hit_extracted[23:0], du_hit_nbytes_q)
+	                             : dc_hit_extracted;
+	// With a bus error, the bytes of the operand read before it, for the fault
+	// frame: [25:24] set if there are any, [27:26] how many of them came from
+	// earlier cycles in the longword that failed, on an 8 or 16-bit port.
+	// (Bender's left those out, so a rerun lost them.)
+	wire        du_berr_none     = (du_hit_nbytes_q[1:0] == 2'd0);
+	wire        du_berr_part     = !du_pmmu && (du_hit_is_part2_q || !du_berr_none);
+	wire [31:0] du_berr_rdata    = du_berr_part
+	                             ? {4'd0, du_hit_nbytes_q[1:0], 2'b11,
+	                                du_berr_none ? du_part1_data : dc_hit_assembled[23:0]} : 32'd0;
 
 	assign ifetch_ready = if_hit_ready_q || if_done_ready_q;
 	assign ifetch_rdata = if_hit_ready_q ? ic_ram_q : if_bus_rdata_q;
 	assign ifetch_berr  = if_berr_q;
 
 	assign dmem_ready   = du_hit_ready_q || du_done_ready_q;
-	assign dmem_rdata   = dc_hit_assembled;
+	assign dmem_rdata   = du_berr_q ? du_berr_rdata : dc_hit_assembled;
 	assign dmem_berr    = du_berr_q;
 	assign dmem_avec    = du_avec_q;
 
@@ -2006,6 +2013,9 @@ module mc68030_cache_biu
 									rmw_cnt           <= 3'd0;
 									rmc_pin_q         <= 1'b0;
 									du_hit_is_part2_q <= (t_rw && du_two && du_stage);
+									du_bus_rdata_q    <= t_ebuf;
+									du_hit_off_q      <= t_start_off;
+									du_hit_nbytes_q   <= t_rw ? (t_nbytes - t_rem) : 3'd0;
 									du_berr_q         <= 1'b1;
 									du_avec_q         <= 1'b0;
 									du_done_ready_q   <= 1'b1;

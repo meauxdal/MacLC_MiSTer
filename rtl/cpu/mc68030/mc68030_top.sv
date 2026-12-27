@@ -904,6 +904,9 @@ module mc68030_top
 	                           ? merge_rerun_read(cross_p1_data_q, dmem_rdata[23:0], d_p2_siz_enc)
 	                           : dmem_rdata;
 
+	// Bytes read before a bus error in the second part, after those of the first
+	wire [31:0] cross_berr_part = merge_rerun_read(cross_p1_data_q, dmem_rdata[23:0], dmem_rdata[27:26]);
+
 	// PMMU register selector & FC argument
 	logic [2:0] eff_pmmu_reg_sel;
 	always_comb begin
@@ -2202,7 +2205,8 @@ module mc68030_top
 							flt_dob_q  <= fault_wdata_out;
 							flt_ssw_q  <= {2'b00, ~pipe_ext16_valid | pipe_ext_fault, ~pipe_ext32_valid | pipe_ext_fault,
 							               3'b000, fault_ssw_out[8:0]};
-							flt_part_q <= (cross_p2_q && dmem_is_rw) ? {1'b1, cross_p1_data_q} :
+							flt_part_q <= (cross_p2_q && dmem_is_rw)
+							              ? {1'b1, (dmem_rdata[27:26] == 2'd0) ? cross_p1_data_q : cross_berr_part[23:0]} :
 							              (dmem_is_rw && (dmem_rdata[25:24] == 2'b11))
 							              ? {1'b1, dmem_rdata[23:0]} : 25'd0;
 						end
