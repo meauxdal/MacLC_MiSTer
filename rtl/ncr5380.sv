@@ -191,6 +191,9 @@ module ncr5380
 	reg dma_ack;
 	reg [2:0] dma_ack_holdoff;
 	reg [3:0] dma_settle;
+	reg ack_hold;   // ACK of the last byte sent, held until DACK cycles
+	reg ack_is_wr;  // the current ACK train sends
+	reg wr_tail;    // this DACK cycle released a held ACK
 	reg dma_word_latched;
 	reg dma_longword_latched;
 	reg dma_second_word_latched;
@@ -217,7 +220,7 @@ module ncr5380
 	 * settle window makes DREQ mean "presented data is valid", for every
 	 * host sampling alignment. (verilator/scsi_bench reproduces all three.)
 	 */
-	wire dma_ack_busy = dma_ack | (dma_ack_holdoff != 3'd0) | (dma_settle != 4'd0);
+	wire dma_ack_busy = dma_ack | ack_hold | (dma_ack_holdoff != 3'd0) | (dma_settle != 4'd0);
 
 	/* PDMA host-face pipeline registers — fit hardening (2026-07-19).
 	 *
@@ -257,7 +260,10 @@ module ncr5380
 			din_pair_next_r <= 16'h0000;
 			host_bus_r      <= 8'h00;
 		end else begin
-			dreq_r          <= scsi_req & dma_en & !dma_ack_busy;
+			// wr_tail: the cycle that releases the last ACK of a send ends
+			// at once, though the target has left the data phase
+			dreq_r          <= (scsi_req | (wr_tail & !bsr_pmatch)) &
+			                   dma_en & !dma_ack_busy;
 			din_pair_r      <= din_pair;
 			din_pair_next_r <= din_pair_next;
 			host_bus_r      <= scsi_bus_data;
@@ -268,6 +274,7 @@ module ncr5380
 	wire i_dma_rd = bus_cs &  dack & ior;
 	wire i_dma_wr = bus_cs &  dack & iow;
 	wire i_reg_wr = bus_cs & ~dack & iow;
+	wire i_dma    = i_dma_rd | i_dma_wr;
 	// Host read of the Current SCSI Bus Status register (REQ poll) — used by the
 	// target's block-boundary REQ pulse to know the host has observed REQ=0.
 	wire csr_rd = bus_cs & ~dack & ior & (bus_rs == `RREG_CSR);
@@ -281,6 +288,9 @@ module ncr5380
 			dma_ack <= 0;
 			dma_ack_holdoff <= 0;
 			dma_settle <= 0;
+			ack_hold <= 0;
+			ack_is_wr <= 0;
+			wr_tail <= 0;
 			reg_wr <= 0;
 			dma_word_latched <= 0;
 			dma_longword_latched <= 0;
@@ -308,7 +318,18 @@ module ncr5380
 			 * ram_c/ram_d mirror arrays) + 1 margin.
 			 */
 			if (dma_ack) dma_settle <= 4'd8;
+			else if (ack_hold) dma_settle <= 4'd5;  // no read prefetch to cover
 			else if (dma_settle != 4'd0) dma_settle <= dma_settle - 4'd1;
+
+			/* 5380 manual 10.5.2: the ACK of a byte sent stays up until DACK
+			 * cycles again or DMA mode is reset. Until then the target stays
+			 * in the data phase and BSR shows DRQ; NetBSD waits for that
+			 * after the last byte.
+			 */
+			if (!mr[`MR_DMA_MODE] | !bsr_pmatch | i_dma) ack_hold <= 0;
+			else if (dma_ack & (dma_ack_holdoff == 3'd0) & ack_is_wr) ack_hold <= 1;
+			if (!i_dma) wr_tail <= 0;
+			else if (ack_hold) wr_tail <= 1;
 
 			if(~old_dma_rd & i_dma_rd) begin
 				dma_word_latched <= dma_word;
@@ -354,6 +375,7 @@ module ncr5380
 				    dma_longword_latched & dma_word_latched & !dma_second_word_latched)
 					dma_second_word_data <= din_pair_next_r;
 				dma_ack <= dma_en & bsr_pmatch;
+				ack_is_wr <= old_dma_wr & ~i_dma_wr;
 				if (dma_en & bsr_pmatch)
 					dma_ack_holdoff <= (old_dma_rd & ~i_dma_rd) ?
 						(dma_longword_latched ? 3'd6 : (dma_word_latched ? 3'd2 : 3'd0)) :
@@ -576,7 +598,7 @@ module ncr5380
 	 * data phase (free/STATUS/MESSAGE). Drivers check this after pseudo-DMA
 	 * chunks. (Real chip latches the EOP pin; we have no EOP.) */
 	wire bsr_eodma = ~(scsi_bsy & ~scsi_cd & ~scsi_msg);
-	wire bsr_dmarq = scsi_req_bus & dma_en;
+	wire bsr_dmarq = (scsi_req_bus | ack_hold) & dma_en;
 	wire bsr_perr = 1'b0;	/* We don't do parity */
 	wire bsr_irq = irq_latch;
 	wire bsr_pmatch = 
@@ -606,7 +628,7 @@ module ncr5380
 	/* Other ORed SCSI signals */
 	wire scsi_sel = icr[`ICR_A_SEL];
 	wire scsi_rst = icr[`ICR_A_RST];
-	wire scsi_ack = icr[`ICR_A_ACK] | dma_ack;
+	wire scsi_ack = icr[`ICR_A_ACK] | dma_ack | ack_hold;
 	wire scsi_atn = icr[`ICR_A_ATN];
 
 	/* Mux target signals */
