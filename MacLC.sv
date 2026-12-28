@@ -101,9 +101,9 @@ module emu
 		"MACLC;UART57600:115200,MIDI;",
 `endif
 `ifdef MACLC_FLOPPY2
-		// Slot 10 (needs updated Main: an older one reads A as slot 0)
+		// Slot 10 needs an updated Main: an older one reads S10 as slot 1
 		"S6,DSKIM*DC*MO*PO ,3.5 Floppy 1;",
-		"SA,DSKIM*DC*MO*PO ,3.5 Floppy 2;",
+		"S10,DSKIM*DC*MO*PO ,3.5 Floppy 2;",
 `else
 		"S6,DSKIM*DC*MO*PO ,3.5 Floppy;",
 `endif
@@ -325,8 +325,8 @@ module emu
 	// 0 as img_mounted[0], a false mount of SCSI ID 0. An updated Main sends
 	// slots 8 and up as a 16-bit word, which unmodified hps_io decodes. An
 	// older Main still sends the byte: slots 8 to 10 then never mount, and
-	// mounting one remounts SCSI ID 0. Slot 10 also needs a Main that reads A
-	// in the menu as 10.
+	// mounting one remounts SCSI ID 0. Slot 10 also needs a Main that reads
+	// two-digit slots: an older one takes S10 for slot 1, SCSI ID 1.
 	// Bit 7 is both slot 7 and the read-only flag, so a read-only mount of
 	// any slot also raises img_mounted[7], and slot 7 itself can never be
 	// mounted writable. Slot 7 therefore stays empty (VD_SPARE, tied off).
