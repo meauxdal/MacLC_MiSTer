@@ -153,7 +153,7 @@ File transfer, CUE/BIN and CHD CD images, CD swapping and Ethernet need support 
 
 **MOOF** (`.moof`): read-only bitstreams up to 4 MiB. Supported geometries are 400 KB and 800 KB GCR and 1.44 MB HD MFM.
 
-Raw and untagged DiskCopy images support writing and formatting (Mac 800K and 1.44 MB, DOS 720K and 1.44 MB, 400K MFS), and changes are saved back to the image file and survive eject, remount and power cycles. **Floppy Write Protect** is the disk's write-protect tab: set it to On and the next disk you insert mounts write-protected. It is read at insert, so it doesn't change a disk that's already in the drive. An image that is read-only on the SD card is always write-protected.
+Raw and untagged DiskCopy images support writing and formatting (Mac 800K and 1.44 MB, DOS 720K and 1.44 MB, 400K MFS), and changes are saved back to the image file and survive eject, remount and power cycles. **Floppy write** is Off by default, which locks every floppy, including the IIe card's 5.25" disks. Set it to On before you insert a disk you want to write to. It acts at once, but the Mac may only notice that a disk has been unlocked when you eject it and insert it again. MOOF images, DiskCopy images with tags, and files that are read-only on the SD card stay locked either way.
 
 Both common image formats are auto-detected — no conversion needed:
 
