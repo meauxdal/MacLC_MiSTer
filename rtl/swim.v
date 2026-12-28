@@ -60,7 +60,10 @@ module swim
 	// (= floppy.v MFM_PERIOD_DD). A parameter only so a bench can shrink it,
 	// exactly as floppy.v's MFM_PERIOD_* are; no synthesised instance
 	// overrides it.
-	parameter [8:0] WR_VOID_PERIOD = 9'd259
+	parameter [8:0] WR_VOID_PERIOD = 9'd259,
+	// 1 fits the second drive. At 0 its lines float high, so the driver's
+	// boot probe finds no drive 2, as on a one-floppy LC.
+	parameter EXT_DRIVE = 0
 )
 (
 	input clk,
@@ -79,14 +82,14 @@ module swim
 	input [1:0] insertDisk,
 	output [1:0] diskEject,
 	input [1:0] diskSides,
+	input [1:0] diskTags,
+	input [45:0] diskMoofBytes,
 	// The MEDIUM's sidedness from the mount-time volume sniff, per drive
 	// (plan Phase 6B). diskSides is the FILE's size; these are not the same
 	// question -- see rtl/floppy.v doubleSidedDisk.
 	input [1:0] mediaSides,
 	input [1:0] diskMFM,    // disk is MFM-format (ISM path): {ext,int}
-	// Committed-sector SDRAM write port, INTERNAL DRIVE ONLY. The external
-	// drive is built with WRITE_SUPPORT=0 (see its instantiation), so it has
-	// no committer to arbitrate with and none of this is per-drive.
+	// Committed-sector SDRAM write port, internal drive.
 	output [21:0] wrSdAddr,
 	output [15:0] wrSdData,
 	output        wrSdReq,
@@ -97,10 +100,17 @@ module swim
 	output  [7:0] wrSdBufAddr,
 	output [15:0] wrSdBufData,
 	output        wrSdBufWr,
+	// The same port for the external drive.
+	output [21:0] wrSdAddrExt,
+	output [15:0] wrSdDataExt,
+	output        wrSdReqExt,
+	input         wrSdAckExt,
+	output        wrCommitDoneExt,
+	output [21:0] wrCommitAddrExt,
 	input [1:0] writeProtect, // 1 = this drive refuses writes: the OSD write
 	                        // enable is off or the slot mounted read-only.
 	                        // The container is NOT a term -- DC42 is writable
-	                        // (MacLC.sv flp_int_wp; the writer does the
+	                        // (floppy_slot.sv; the writer does the
 	                        // two-block RMW). Drives WRTPRT.
 	input [1:0] diskHD,     // disk is 1.44MB HD: {ext,int}
 
@@ -230,8 +240,12 @@ module swim
 
 
 	// floppy disk drives
-	reg diskEnableExt, diskEnableInt;
-	reg diskEnableExtNext, diskEnableIntNext;
+	// The IWM has one ENABLE latch, which SELECT steers to a drive. The driver
+	// strobes EJECT at the absent drive 2 with ENABLE still on, so drive 1 must
+	// drop out as soon as it is deselected.
+	reg diskEnable, diskEnableNext;
+	wire diskEnableInt = diskEnable && !selectExternalDrive;
+	wire diskEnableExt = diskEnable &&  selectExternalDrive;
 
 	// Sits BELOW the diskEnable* declarations because it reads them.
 	// The CPU's byte goes to the drive UNREGISTERED: a registered copy would
@@ -240,7 +254,7 @@ module swim
 	// floppy.v's !writeBusyReg guard collapses them to one byte.
 	wire dataRegWrite = (_cpuRW == 1'b0) && selectSWIM && (_cpuUDS == 1'b0) &&
 	                    !ism_mode && ({q7Next, q6Next} == 2'b11) &&
-	                    (diskEnableExt | diskEnableInt);
+	                    diskEnable;
 	wire writeReqInt = cen && dataRegWrite && !selectExternalDriveNext;
 	wire writeReqExt = cen && dataRegWrite &&  selectExternalDriveNext;
 
@@ -266,20 +280,18 @@ module swim
 	// F6: in ISM mode the drive select/enable comes from the ISM Mode register
 	// (bit7 gate + the bits2:1 code), not from the IWM soft-switch enables,
 	// which the driver turns OFF before an MFM session.
-	// The Mac LC has no external floppy drive, so every drive-select code
-	// addresses the one internal drive; the real driver programs 10, which a
-	// 01=INT/10=EXT decode routed to an absent drive. 00 still deselects.
-	wire ism_drive_sel  = (ism_mode_reg[2:1] != 2'b00);
-	wire ism_devsel_int = ism_mode && ism_mode_reg[7] && ism_drive_sel;
-	wire ism_devsel_ext = 1'b0;   // no external drive on the LC
+	// Bit 1 selects drive 1 and bit 2 drive 2: the ROM's driver sets $82 or
+	// $84 ($A6ED42).
+	wire ism_devsel_int = ism_mode && ism_mode_reg[7] && ism_mode_reg[1];
+	wire ism_devsel_ext = ism_mode && ism_mode_reg[7] && ism_mode_reg[2];
 
 	// Drive-register ENABLE is drive SELECT ONLY - motor-on must not gate it.
 	// On real hardware /ENBL follows drive select and motor-on only spins the
 	// media; gating it drops any seek issued with the motor bit clear, leaving
 	// the head on cylinder 0. The devsel wires keep the motor term because the
 	// DATA path (mfm_spinning, sense and byte muxing) genuinely wants it.
-	wire ism_selonly_int = ism_mode && ism_drive_sel;
-	wire ism_selonly_ext = 1'b0;
+	wire ism_selonly_int = ism_mode && ism_mode_reg[1];
+	wire ism_selonly_ext = ism_mode && ism_mode_reg[2];
 
 	// One CPU bus access = one ISM action. The 68k holds UDS across many cen
 	// ticks, so ISM register semantics (param auto-increment, FIFO pop/push,
@@ -346,6 +358,8 @@ module swim
 		.newByteReady(newByteReadyInt),
 		.insertDisk(insertDisk[0]),
 		.diskSides(diskSides[0]),
+		.diskTags(diskTags[0]),
+		.moofBytes(diskMoofBytes[22:0]),
 		.mediaSides(mediaSides[0]),
 		.diskEject(diskEject[0]),
 
@@ -391,10 +405,8 @@ module swim
 		.dbg_mfm_stall_cnt(dbg_mfm_stall[7:0])
 	);
 
-	// ★ WRITE_SUPPORT(0): the LC has no external floppy port and this drive
-	// never has media, so its write path could never fire. Instantiated it
-	// still cost a decoder -- see the parameter's comment in floppy.v.
-	floppy #(.WRITE_SUPPORT(0)) floppyExt
+	generate if (EXT_DRIVE) begin : ext
+	floppy floppyExt
 	(
 		.clk(clk),
 		.cep(cep),
@@ -409,20 +421,19 @@ module swim
 		._enable(ism_mode ? ~ism_selonly_ext : ~diskEnableExt),
 		.writeData(dataInLo),          // live bus value, not a register
 		.writeReq(writeReqExt),
-		// WRITE_SUPPORT(0): no write path, so nothing consumes this.
-		.writeMode(1'b0),
+		.writeMode(iwmWriteMode),
 		.writeProtect(writeProtect[1]),
 		.writeBusy(writeBusyExt),
 		.writeUnderrun(writeUnderrunExt),
 		.wrSecValid(),
 		.wrSecNum(),
 		.wrSecAddr(),
-		.wrSdAddr(),
-		.wrSdData(),
-		.wrSdReq(),
-		.wrSdAck(1'b0),
-		.wrCommitDone(),
-		.wrCommitAddr(),
+		.wrSdAddr(wrSdAddrExt),
+		.wrSdData(wrSdDataExt),
+		.wrSdReq(wrSdReqExt),
+		.wrSdAck(wrSdAckExt),
+		.wrCommitDone(wrCommitDoneExt),
+		.wrCommitAddr(wrCommitAddrExt),
 		.wrSdBufAddr(),
 		.wrSdBufData(),
 		.wrSdBufWr(),
@@ -431,6 +442,8 @@ module swim
 		.newByteReady(newByteReadyExt),
 		.insertDisk(insertDisk[1]),
 		.diskSides(diskSides[1]),
+		.diskTags(diskTags[1]),
+		.moofBytes(diskMoofBytes[45:23]),
 		.mediaSides(mediaSides[1]),
 		.diskEject(diskEject[1]),
 
@@ -447,16 +460,35 @@ module swim
 		.mfm_hd(diskHD[1]),
 		.mfm_byte(mfm_byte_ext),
 		.mfm_sector(mfm_sector_ext),
-		// WRITE_SUPPORT(0) and never any media: the stream is tied off
-		.mfm_wr_byte(8'h00),
-		.mfm_wr_mark(1'b0),
-		.mfm_wr_stb(1'b0),
-		.mfm_wr_anchor(5'd1),
-		.mfm_wr_anchor_ok(1'b0),
+		.mfm_wr_byte(mfm_wr_byte),
+		.mfm_wr_mark(mfm_wr_mark),
+		.mfm_wr_stb(mfm_wr_stb && ism_devsel_ext),
+		.mfm_wr_anchor(ism_anchor_sector),
+		.mfm_wr_anchor_ok(ism_anchor_ok),
 		.mfm_mark(mfm_mark_ext),
 		.mfm_crc0(mfm_crc0_ext),
 		.mfm_stb(mfm_stb_ext)
 	);
+	end else begin : no_ext
+	assign readDataExt = 8'hFF;
+	assign newByteReadyExt = 1'b0;
+	assign writeBusyExt = 1'b0;
+	assign writeUnderrunExt = 1'b0;
+	assign diskEject[1] = 1'b0;
+	assign diskMotor[1] = 1'b0;
+	assign diskAct[1] = 1'b0;
+	assign dskReadAddrExt = 22'd0;
+	assign mfm_byte_ext = 8'd0;
+	assign mfm_sector_ext = 5'd0;
+	assign mfm_mark_ext = 1'b0;
+	assign mfm_crc0_ext = 1'b0;
+	assign mfm_stb_ext = 1'b0;
+	assign wrSdAddrExt = 22'd0;
+	assign wrSdDataExt = 16'd0;
+	assign wrSdReqExt = 1'b0;
+	assign wrCommitDoneExt = 1'b0;
+	assign wrCommitAddrExt = 22'd0;
+	end endgenerate
 
 	wire [7:0] readData = selectExternalDrive ? readDataExt : readDataInt;
 	wire newByteReady = selectExternalDrive ? newByteReadyExt : newByteReadyInt;
@@ -795,8 +827,7 @@ module swim
 		ca1Next <= ca1;
 		ca2Next <= ca2;
 		lstrbNext <= lstrb;
-		diskEnableExtNext <= diskEnableExt;
-		diskEnableIntNext <= diskEnableInt;
+		diskEnableNext <= diskEnable;
 		selectExternalDriveNext <= selectExternalDrive;
 		q6Next <= q6;
 		q7Next <= q7;
@@ -812,10 +843,7 @@ module swim
 				3'h3: // lstrb
 					lstrbNext <= cpuAddrRegHi[0];
 				3'h4: // disk enable
-					if (selectExternalDrive)
-						diskEnableExtNext <= cpuAddrRegHi[0];
-					else
-						diskEnableIntNext <= cpuAddrRegHi[0];
+					diskEnableNext <= cpuAddrRegHi[0];
 				3'h5: // external drive
 					selectExternalDriveNext <= cpuAddrRegHi[0];
 				3'h6: // Q6
@@ -879,11 +907,11 @@ module swim
 				2'b00: // data-in register: MAME iwm dispatch is `active ? data : FF`
 				       // — an idle controller floats the data bus high. (Was
 				       // readDataLatch unconditionally; matches lbmactwo/MAME.)
-					dataOutLo <= (diskEnableExt | diskEnableInt) ? readDataLatch : 8'hFF;
+					dataOutLo <= diskEnable ? readDataLatch : 8'hFF;
 				2'b01: // IWM status register: bit7=sense, bit5=ACTIVE (any drive
 				       // selected — MAME ORs the enables; was AND = never active
 				       // unless both drives on). bits4:0 = IWM mode. F9.
-					dataOutLo <= { (selectExternalDriveNext ? senseExt : senseInt), 1'b0, diskEnableExt | diskEnableInt, iwmMode };
+					dataOutLo <= { (selectExternalDriveNext ? senseExt : senseInt), 1'b0, diskEnable, iwmMode };
 				2'b10: // handshake
 					dataOutLo <= { _iwmBusy, _writeUnderrun, 6'b000000 };
 				2'b11: // IWM mode register (write-only) or write data register
@@ -916,8 +944,7 @@ module swim
 			ca1 <= 0;
 			ca2 <= 0;
 			lstrb <= 0;
-			diskEnableExt <= 0;
-			diskEnableInt <= 0;
+			diskEnable <= 0;
 			selectExternalDrive <= 0;
 			q6 <= 0;
 			q7 <= 0;
@@ -935,8 +962,7 @@ module swim
 			ca1 <= ca1Next;
 			ca2 <= ca2Next;
 			lstrb <= lstrbNext;
-			diskEnableExt <= diskEnableExtNext;
-			diskEnableInt <= diskEnableIntNext;
+			diskEnable <= diskEnableNext;
 			selectExternalDrive <= selectExternalDriveNext;
 			q6 <= q6Next;
 			q7 <= q7Next;
@@ -950,7 +976,7 @@ module swim
 					// with a drive enabled the byte belongs to the DRIVE, and it
 					// travels there live via dataRegWrite/dataInLo above rather than
 					// through a register here -- nothing ever read that register.
-					if (!(diskEnableExt | diskEnableInt))
+					if (!diskEnable)
 						iwmMode <= dataInLo[4:0];
 				end
 			end
@@ -1220,7 +1246,7 @@ module swim
 	reg  iwmRead_d = 1'b0;
 	always @(posedge clk) if (cen) iwmRead_d <= iwmRead;
 	wire iwmReadEnd = iwmRead_d && !iwmRead;
-	wire anyDiskEnable = diskEnableExt | diskEnableInt;
+	wire anyDiskEnable = diskEnable;
 	reg [3:0] readLatchClearTimer;
 	reg [11:0] readDataArmDelay;   // post-enable squelch (~126 us at 8.125 MHz cen)
 	reg anyDiskEnableD;

@@ -70,6 +70,8 @@ int multi_step_amount = 1024;
 int cfg_cpuType = 2;       // 68020 mode via TG68K
 int cfg_memSize = 1;       // 0=1MB, 1=4MB
 
+#define CPU_REGS VERTOPINTERN->emu__DOT__tg68k__DOT__tg68k__DOT__regfile
+
 // Verbose bring-up diagnostics (overlay/FC/march/STM/RAMCFG/bus/CPU-trace
 // console spam). Off by default for a quiet console; enable with --verbose/-v.
 bool verbose_diag = false;
@@ -82,6 +84,7 @@ bool cpu_trace_disabled = false; // --no-cpu-trace: skip per-instruction trace (
 bool cpu_trace_started = false;  // Wait for ROM load and reset
 FILE* cpu_trace_file = nullptr;
 const char* cpu_trace_filename = "cpu_trace.log";
+const char* rom_file_arg = nullptr;   // --rom <file>
 int cpu_trace_count = 0;
 const int cpu_trace_max = 0;  // 0 = unlimited
 int post_download_delay = 0;  // Delay after ROM load before tracing
@@ -341,7 +344,7 @@ int verilate() {
 						// fired (march_last_pc) and the registers, to find the failed test.
 						static int en=0;
 						if ((mpc==0xA48CD0 || mpc==0xA48CDA || mpc==0xA4638C || mpc==0xA46200) && en<12) {
-							auto &rf = VERTOPINTERN->emu__DOT__tg68k__DOT__tg68k__DOT__regfile;
+							auto &rf = CPU_REGS;
 							DLOG( "[ERR] ->%06X from %06X F%d D0=%08X D1=%08X D2=%08X D6=%08X D7=%08X\n",
 								mpc, march_last_pc, video.count_frame,
 								(unsigned)rf[0],(unsigned)rf[1],(unsigned)rf[2],(unsigned)rf[6],(unsigned)rf[7]); DLOG("      D4(testmask)=%08X D3=%08X A0=%08X A1=%08X\n",(unsigned)rf[4],(unsigned)rf[3],(unsigned)rf[8],(unsigned)rf[9]); en++;
@@ -351,7 +354,7 @@ int verilate() {
 						// jump index) at the dispatch $A00AB0. MAME: D2=$CC000D07.
 						static int n=0;
 						if (mpc==0xA00AB0 && n<8) {
-							auto &rf = VERTOPINTERN->emu__DOT__tg68k__DOT__tg68k__DOT__regfile;
+							auto &rf = CPU_REGS;
 							DLOG( "[D2PROBE] $A00AB0 #%d F%d D2=%08X D5=%08X\n",
 								n, video.count_frame, (unsigned)rf[2], (unsigned)rf[5]); n++;
 						}
@@ -369,7 +372,7 @@ int verilate() {
 					}
 					march_last_pc = mpc;
 					if (mpc == 0xA46910) { hit_910++;
-						auto &rf = VERTOPINTERN->emu__DOT__tg68k__DOT__tg68k__DOT__regfile;
+						auto &rf = CPU_REGS;
 						DLOG( "[MARCH] PASS#%d F%d D0=%08X D1=%08X D2=%08X D4=%08X D6=%08X D7=%08X A0=%08X A1=%08X A2=%08X A3=%08X A4=%08X A5=%08X\n",
 							hit_910, video.count_frame,
 							(unsigned)rf[0],(unsigned)rf[1],(unsigned)rf[2],(unsigned)rf[4],
@@ -384,15 +387,15 @@ int verilate() {
 					else if (mpc == 0xA467FE) { static int n=0; if(++n<=8) DLOG( "[PROBE] PASS $A467FE (bank present) #%d F%d\n", n, video.count_frame); }
 					else if (mpc == 0xA467F6) { static int n=0; if(++n<=8) DLOG( "[PROBE] FAIL $A467F6 (bank absent) #%d F%d\n", n, video.count_frame); }
 					else if (mpc == 0xA46584) { static int n=0; if(++n<=12) { // cmpaw #-1,a0 : A0=region start loaded, A5=table base
-						auto &rf = VERTOPINTERN->emu__DOT__tg68k__DOT__tg68k__DOT__regfile;
+						auto &rf = CPU_REGS;
 						DLOG( "[TBL] $A46584 #%d F%d D7=%08X A0(start)=%08X A4=%08X A5(tbl)=%08X SP=%08X\n",
 							n, video.count_frame, (unsigned)rf[7], (unsigned)rf[8], (unsigned)rf[12], (unsigned)rf[13], (unsigned)rf[15]); } }
 					else if (mpc == 0xA4658A) { static int n=0; if(++n<=12) { // movel a4@+,d0 : D0=region length
-						auto &rf = VERTOPINTERN->emu__DOT__tg68k__DOT__tg68k__DOT__regfile;
+						auto &rf = CPU_REGS;
 						DLOG( "[TBL] $A4658A #%d F%d D0(len)=%08X A0=%08X A4=%08X\n",
 							n, video.count_frame, (unsigned)rf[0], (unsigned)rf[8], (unsigned)rf[12]); } }
 					else if (mpc == 0xA4657E) { static int n=0; if(++n<=8) { // moveal sp@,a4 : about to read table ptr from SP
-						auto &rf = VERTOPINTERN->emu__DOT__tg68k__DOT__tg68k__DOT__regfile;
+						auto &rf = CPU_REGS;
 						DLOG( "[TBL] $A4657E #%d F%d (D7=3 RAM-region entry) SP=%08X overlay=%d\n",
 							n, video.count_frame, (unsigned)rf[15],
 							(int)VERTOPINTERN->emu__DOT__ac0__DOT__rom_overlay);
@@ -709,6 +712,7 @@ void show_help() {
 	printf("  --stop-at-frame <frame>       Exit simulation after specified frame\n");
 	printf("  -v, --verbose                 Enable verbose bring-up diagnostics\n");
 	printf("                                (overlay/FC/march/RAMCFG/bus/CPU-trace spam)\n");
+	printf("  --rom <file>                  Boot ROM (default ../releases/boot0.rom)\n");
 	printf("  --scsi0 <file>                Mount SCSI-6 hard disk image (.img/.vhd/.hda)\n");
 	printf("  --scsi1 <file>                Mount SCSI-5 hard disk image\n");
 	printf("  --cdrom <file>                Mount CD-ROM image (.iso/.toast, 2048-byte sectors) on SCSI-3\n");
@@ -818,6 +822,8 @@ int main(int argc, char** argv, char** env) {
 			nmi_at_frame = std::stoi(argv[i + 1]);
 			printf("Will pulse a Level-7 NMI at frame %d (MacsBug-path test)\n", nmi_at_frame);
 			i++;
+		} else if (strcmp(argv[i], "--rom") == 0 && i + 1 < argc) {
+			rom_file_arg = argv[++i];
 		} else if (strcmp(argv[i], "--no-cpu-trace") == 0) {
 			cpu_trace_disabled = true;
 			printf("Per-instruction CPU trace disabled (cpu_trace.log will not be written)\n");
@@ -954,7 +960,7 @@ int main(int argc, char** argv, char** env) {
 	}
 
 	// Auto-load Mac LC ROM at startup
-	const char* rom_file = "../releases/boot0.rom";
+	const char* rom_file = rom_file_arg ? rom_file_arg : "../releases/boot0.rom";
 	bus.QueueDownload(rom_file, 0, 1);  // index 0 for ROM
 	fprintf(stderr, "Machine type: Mac LC, loading ROM: %s\n", rom_file);
 

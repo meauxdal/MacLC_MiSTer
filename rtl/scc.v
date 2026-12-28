@@ -327,8 +327,11 @@ module scc
 			// clear cs_access_done on a genuine external hardware reset.
 			cs_access_done <= ~reset_hw;
 		end else begin
-			// Track CS edges - only process one access per CS assertion
-			if (cen) begin
+			// Track CS edges - only process one access per CS assertion.
+			// Not gated by cen: a 68030 can leave less than one cen period
+			// between two cycles, and a missed gap leaves the register
+			// pointer set, so the next command is taken as data.
+			begin
 				if (!cs) begin
 					cs_access_done <= 0;  // Reset when CS deasserts
 					// Deferred WR0-pointer cleanup: now that the CPU has

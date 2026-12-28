@@ -191,6 +191,9 @@ module ncr5380
 	reg dma_ack;
 	reg [2:0] dma_ack_holdoff;
 	reg [3:0] dma_settle;
+	reg ack_hold;   // ACK of the last byte sent, held until DACK cycles
+	reg ack_is_wr;  // the current ACK train sends
+	reg wr_tail;    // this DACK cycle released a held ACK
 	reg dma_word_latched;
 	reg dma_longword_latched;
 	reg dma_second_word_latched;
@@ -217,7 +220,7 @@ module ncr5380
 	 * settle window makes DREQ mean "presented data is valid", for every
 	 * host sampling alignment. (verilator/scsi_bench reproduces all three.)
 	 */
-	wire dma_ack_busy = dma_ack | (dma_ack_holdoff != 3'd0) | (dma_settle != 4'd0);
+	wire dma_ack_busy = dma_ack | ack_hold | (dma_ack_holdoff != 3'd0) | (dma_settle != 4'd0);
 
 	/* PDMA host-face pipeline registers — fit hardening (2026-07-19).
 	 *
@@ -257,7 +260,10 @@ module ncr5380
 			din_pair_next_r <= 16'h0000;
 			host_bus_r      <= 8'h00;
 		end else begin
-			dreq_r          <= scsi_req & dma_en & !dma_ack_busy;
+			// wr_tail: the cycle that releases the last ACK of a send ends
+			// at once, though the target has left the data phase
+			dreq_r          <= (scsi_req | (wr_tail & !bsr_pmatch)) &
+			                   dma_en & !dma_ack_busy;
 			din_pair_r      <= din_pair;
 			din_pair_next_r <= din_pair_next;
 			host_bus_r      <= scsi_bus_data;
@@ -268,6 +274,7 @@ module ncr5380
 	wire i_dma_rd = bus_cs &  dack & ior;
 	wire i_dma_wr = bus_cs &  dack & iow;
 	wire i_reg_wr = bus_cs & ~dack & iow;
+	wire i_dma    = i_dma_rd | i_dma_wr;
 	// Host read of the Current SCSI Bus Status register (REQ poll) — used by the
 	// target's block-boundary REQ pulse to know the host has observed REQ=0.
 	wire csr_rd = bus_cs & ~dack & ior & (bus_rs == `RREG_CSR);
@@ -281,6 +288,9 @@ module ncr5380
 			dma_ack <= 0;
 			dma_ack_holdoff <= 0;
 			dma_settle <= 0;
+			ack_hold <= 0;
+			ack_is_wr <= 0;
+			wr_tail <= 0;
 			reg_wr <= 0;
 			dma_word_latched <= 0;
 			dma_longword_latched <= 0;
@@ -308,7 +318,18 @@ module ncr5380
 			 * ram_c/ram_d mirror arrays) + 1 margin.
 			 */
 			if (dma_ack) dma_settle <= 4'd8;
+			else if (ack_hold) dma_settle <= 4'd5;  // no read prefetch to cover
 			else if (dma_settle != 4'd0) dma_settle <= dma_settle - 4'd1;
+
+			/* 5380 manual 10.5.2: the ACK of a byte sent stays up until DACK
+			 * cycles again or DMA mode is reset. Until then the target stays
+			 * in the data phase and BSR shows DRQ; NetBSD waits for that
+			 * after the last byte.
+			 */
+			if (!mr[`MR_DMA_MODE] | !bsr_pmatch | i_dma) ack_hold <= 0;
+			else if (dma_ack & (dma_ack_holdoff == 3'd0) & ack_is_wr) ack_hold <= 1;
+			if (!i_dma) wr_tail <= 0;
+			else if (ack_hold) wr_tail <= 1;
 
 			if(~old_dma_rd & i_dma_rd) begin
 				dma_word_latched <= dma_word;
@@ -354,6 +375,7 @@ module ncr5380
 				    dma_longword_latched & dma_word_latched & !dma_second_word_latched)
 					dma_second_word_data <= din_pair_next_r;
 				dma_ack <= dma_en & bsr_pmatch;
+				ack_is_wr <= old_dma_wr & ~i_dma_wr;
 				if (dma_en & bsr_pmatch)
 					dma_ack_holdoff <= (old_dma_rd & ~i_dma_rd) ?
 						(dma_longword_latched ? 3'd6 : (dma_word_latched ? 3'd2 : 3'd0)) :
@@ -576,7 +598,7 @@ module ncr5380
 	 * data phase (free/STATUS/MESSAGE). Drivers check this after pseudo-DMA
 	 * chunks. (Real chip latches the EOP pin; we have no EOP.) */
 	wire bsr_eodma = ~(scsi_bsy & ~scsi_cd & ~scsi_msg);
-	wire bsr_dmarq = scsi_req_bus & dma_en;
+	wire bsr_dmarq = (scsi_req_bus | ack_hold) & dma_en;
 	wire bsr_perr = 1'b0;	/* We don't do parity */
 	wire bsr_irq = irq_latch;
 	wire bsr_pmatch = 
@@ -606,14 +628,14 @@ module ncr5380
 	/* Other ORed SCSI signals */
 	wire scsi_sel = icr[`ICR_A_SEL];
 	wire scsi_rst = icr[`ICR_A_RST];
-	wire scsi_ack = icr[`ICR_A_ACK] | dma_ack;
+	wire scsi_ack = icr[`ICR_A_ACK] | dma_ack | ack_hold;
 	wire scsi_atn = icr[`ICR_A_ATN];
 
 	/* Mux target signals */
 	reg scsi_cd, scsi_io, scsi_msg, scsi_req;
 	reg scsi_req_bus;  // bus-visible REQ (no HPS-fetch dropouts in data phases)
 
-	always begin
+	always @* begin
 		integer i;
 		scsi_cd = 0;
 		scsi_io = 0;
@@ -703,6 +725,17 @@ module ncr5380
 	wire [15:0] cd_dout_pair;
 	wire [15:0] cd_dout_pair_next;
 
+	// Feature gates (MacLC.qsf VERILOG_MACRO). MACLC_NO_TOOLBOX drops the
+	// BlueSCSI Toolbox transport from target 0 and the CD Changer from the
+	// CD target; MACLC_NO_CDROM drops the whole CD target (ID 3) and its
+	// CD-audio engine. Ports stay; their outputs tie off.
+`ifdef MACLC_NO_TOOLBOX
+	localparam TOOLBOX = 0;
+`else
+	localparam TOOLBOX = 1;
+`endif
+
+`ifndef MACLC_NO_CDROM
 	// CD-ROM target (SCSI ID 3, MAME maclc.cpp attaches NSCSI_CDROM_APPLE
 	// there). Same wedge-hardened scsi.v target as the disks, in CDROM mode:
 	// read-only, 2048-byte logical blocks over hps_io slot VD_CDROM, AppleCD
@@ -712,7 +745,7 @@ module ncr5380
 	// the driver's insertion poll works.
 	// TB_ADDRW(11) = 4 KB tb buffer (8 sectors) so LIST CDS holds the full
 	// 100-entry list in one fetch-all-then-serve pass (§4/§10 of the contract).
-	scsi #(.ID(3'd3), .CDROM(1), .CDCHANGER_ENABLE(1), .TB_ADDRW(11), .RING_LOG(CD_RING_LOG)) cdrom_target
+	scsi #(.ID(3'd3), .CDROM(1), .CDCHANGER_ENABLE(TOOLBOX), .TB_ADDRW(11), .RING_LOG(CD_RING_LOG)) cdrom_target
 	(
 		.clk    ( clk ),
 		.rst    ( scsi_rst ),
@@ -799,6 +832,33 @@ module ncr5380
 		.dbg_wrfb( ),
 		.dbg_ring( )
 	);
+`else
+	assign cd_bsy = 1'b0;
+	assign cd_msg = 1'b0;
+	assign cd_io = 1'b0;
+	assign cd_cd = 1'b0;
+	assign cd_req = 1'b0;
+	assign cd_req_bus = 1'b0;
+	assign cd_dout = 8'h00;
+	assign cd_dout_pair = 16'h0000;
+	assign cd_dout_pair_next = 16'h0000;
+	assign cd_snd_l = 16'sd0;
+	assign cd_snd_r = 16'sd0;
+	assign dbg_cda0 = 32'd0;
+	assign dbg_cda1 = 32'd0;
+	assign dbg_cda2 = 32'd0;
+	assign dbg_cda3 = 32'd0;
+	assign dbg_cda4 = 32'd0;
+	assign dbg_cdur = 32'd0;
+	assign cd_io_lba = 32'd0;
+	assign cd_io_rd = 1'b0;
+	assign cd_io_wr = 1'b0;
+	assign cd_sd_buff_din = 16'h0000;
+	assign cdtb_lba = 32'd0;
+	assign cdtb_rd = 1'b0;
+	assign cdtb_wr = 1'b0;
+	assign cdtb_buff_din = 16'h0000;
+`endif
 
 	generate
 		genvar i;
@@ -817,8 +877,8 @@ module ncr5380
 			// lost 16 bytes per block (MacIIvi 205800b). 12 is what a 4 KB
 			// large-send chunk needs: bytes 16..4111 do NOT fit in 4 KB, and the
 			// extra headroom is what lets the core advertise CAP_LARGE_SEND.
-			scsi #(.ID(i[2:0]), .TOOLBOX_ENABLE(i == 0),
-			       .TB_ADDRW(i == 0 ? 12 : 8)) target
+			scsi #(.ID(i[2:0]), .TOOLBOX_ENABLE(TOOLBOX && i == 0),
+			       .TB_ADDRW((TOOLBOX && i == 0) ? 12 : 8)) target
 			(
 				.clk    ( clk ),
 				.rst    ( scsi_rst ),
@@ -972,7 +1032,7 @@ module ncr5380
 	// (PHASE_DATA_IN=3); defaults to target 1 (the OSD-mounted disk usually
 	// lands on t1, so the idle snapshot is the real disk).
 	reg [31:0] dbg_wr_mux;
-	always begin : pscw_mux
+	always @* begin : pscw_mux
 		integer j;
 		dbg_wr_mux = target_wrstall[DEVS-1];
 		// Route whichever target is in a DATA phase — WRITE (PHASE_DATA_IN=3) or

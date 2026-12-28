@@ -63,10 +63,7 @@
 module floppy
 #(
 	// 0 strips the ENTIRE write path: engine, decoder, committer, anchors. The
-	// external drive never has media and has writeProtect tied high, so its
-	// write path can do nothing, but instantiated it still costs a decoder
-	// (about 1 M10K). Nothing drive-visible changes: it answers every register
-	// exactly as before and simply cannot accept a byte.
+	// drive answers every register as before but cannot accept a byte.
 	parameter WRITE_SUPPORT = 1,
 
 	// MFM byte cadence, in cep ticks: 129 = 16us (HD), 259 = 32us (DD) at
@@ -147,6 +144,8 @@ module floppy
 	// img800k). A ceiling on sidedness, not the answer to it -- see
 	// doubleSidedDisk below.
 	input diskSides,
+	input diskTags,
+	input [22:0] moofBytes,
 	// The MEDIUM's own sidedness, from floppy_sd.v's mount-time volume
 	// sniff. 1 = double-sided, or unknown.
 	input mediaSides,
@@ -395,12 +394,14 @@ module floppy
 	(
 
 		.clk		( clk ),
-		.ready	( ~old_newByteReady & newByteReady ),
+		.ready	( !diskMoof && ~old_newByteReady && newByteReady ),
 
 		.rst     ( !_reset ),
 
 		.side    ( driveSide ),
 		.sides   ( doubleSidedDisk ),
+		.image_tags(diskTags),
+		.image_800k(diskSides),
 		.track   ( driveTrack ),
 
 		.addr    ( gcrReadAddr ),
@@ -484,7 +485,14 @@ module floppy
 					if (mfm_ack_skip) mfm_ack_skip <= 1'b0;
 					else              mfm_fresh    <= 1'b1;
 				end
-				if (!mfm_spinning) begin
+				if (diskMoof) begin
+					if (moofReady && mfm_disk) begin
+						mfm_byte <= moofData;
+						mfm_mark <= moofMark;
+						mfm_crc0 <= moofCrcZero;
+						mfm_stb <= 1'b1;
+					end
+				end else if (!mfm_spinning) begin
 					mfm_timer <= mfm_period;
 				end
 				else if (mfm_timer != 0) begin
@@ -602,7 +610,20 @@ module floppy
 `endif
 
 	// SDRAM fetch address: the MFM generator for MFM disks, else the GCR encoder.
-	assign dskReadAddr = mfm_disk ? mfmReadAddr : gcrReadAddr;
+	wire diskMoof = moofBytes != 0;
+	wire [21:0] moofAddr;
+	wire [7:0] moofData;
+	wire moofReady, moofIndex, moofMark, moofCrcZero;
+	floppy_moof moof_player (
+		.clk(clk), .cep(cep),
+		.active(_reset && diskMoof && insertDisk && !driveRegs[`DRIVE_REG_CSTIN]),
+		.spinning(motor || (mfm_disk && ism_sel)), .track(driveTrack), .side(driveSide && (mfm_disk || doubleSidedDisk)),
+		.image_bytes(moofBytes), .hd_mfm(mfm_disk), .addr(moofAddr), .slot_busy(dskReadAck || dskReadAckD),
+		.rd_ack(dskReadAckD), .rd_data(dskReadData),
+		.data(moofData), .valid(moofReady),
+		.index(moofIndex), .mark(moofMark), .crc_zero(moofCrcZero)
+	);
+	assign dskReadAddr = diskMoof ? moofAddr : (mfm_disk ? mfmReadAddr : gcrReadAddr);
 
 	// MFM index sense. On a SuperDrive with an MFM disk, sense regs 0x4/0xC
 	// (RdData0/1) read the index: 1 with motor off / no disk, else !idx (MAME
@@ -612,7 +633,7 @@ module floppy
 	// index pulse that bounds its sector searches. The GCR byte-stream register
 	// must NOT appear here for MFM disks (its GCR alphabet is MSB-set, which
 	// reads as a permanent "no index" 1).
-	wire mfm_idx_sense = mfm_spinning ? ~mfm_index : 1'b1;
+	wire mfm_idx_sense = mfm_spinning ? ~(diskMoof ? moofIndex : mfm_index) : 1'b1;
 	
 	// Double-sided = drive mechanism AND file size AND the medium. Ported from
 	// MacPlus floppy.v; the drive term is a constant here, as the LC has a
@@ -650,7 +671,12 @@ module floppy
 		else begin			
 			if(cep) begin
 			// at time 0, latch a new byte and advance the drive head
-			if (diskDataByteTimer == 0 && readyToAdvanceHead && diskImageData != 0) begin
+			if (diskMoof) begin
+				newByteReady <= moofReady && !mfm_disk;
+				if (moofReady && !mfm_disk) diskDataIn <= moofData;
+				diskImageData <= 0;
+				diskDataByteTimer <= 0;
+			end else if (diskDataByteTimer == 0 && readyToAdvanceHead && diskImageData != 0) begin
 				diskDataIn <= diskImageData;
 				newByteReady <= 1;
 				diskDataByteTimer <= 1;  // make timer run again

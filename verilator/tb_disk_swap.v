@@ -38,8 +38,8 @@
  *
  * Build + run (from verilator/):
  *   verilator --binary -j 0 -Wno-fatal --timescale 1ns/1ps -I../rtl \
- *     --Mdir /tmp/obj_swap --top-module tb_disk_swap tb_disk_swap.v ../rtl/floppy.v \
- *     ../rtl/mfm_track_encoder.v ../rtl/floppy_track_encoder.v
+ *     --Mdir /tmp/obj_swap --top-module tb_disk_swap tb_disk_swap.v ../rtl/floppy.v ../rtl/floppy_moof.v \
+ *     ../rtl/mfm_track_encoder.v ../rtl/floppy_track_encoder.v ../rtl/floppy_sd.v ../rtl/dc42_header.v
  *   /tmp/obj_swap/Vtb_disk_swap
  */
 
@@ -127,7 +127,7 @@ module tb_disk_swap;
 		.advanceDriveHead(1'b1),
 		.newByteReady(),
 		.insertDisk(dsk_int_ins),
-		.diskSides(dsk_int_ds),
+		.diskSides(dsk_int_ds), .diskTags(2'b00), .diskMoofBytes(46'd0),
 		.mediaSides(1'b1),      // medium unknown: never lowers the ceiling
 		.writeMode(1'b0),       // IWM Q7: no write mode in this bench
 		.diskEject(diskEject[0]),

@@ -470,9 +470,9 @@ always @(posedge clk_64) begin
 			// (req_eth already excludes any live CPU level, so the eth leg of
 			// these muxes can only be reached with the other three false)
 			sd_cmd  <= CMD_ACTIVE;
-			sd_addr <= req_flp ? { 1'b0, flp_addr[19:8] } :
-			           req_dl  ? { 1'b0, dl_addr[19:8]  } :
-			           req_cpu ? { 1'b0, addr[19:8] }     : { 1'b0, eth_addr[19:8] };
+			sd_addr <= req_flp ? { flp_addr[23], flp_addr[19:8] } :
+			           req_dl  ? { dl_addr[23],  dl_addr[19:8]  } :
+			           req_cpu ? { addr[23],     addr[19:8] }     : { eth_addr[23], eth_addr[19:8] };
 			sd_ba   <= req_flp ? flp_addr[21:20]          :
 			           req_dl  ? dl_addr[21:20]           :
 			           req_cpu ? addr[21:20]              : eth_addr[21:20];
@@ -515,6 +515,32 @@ always @(posedge clk_64) begin
 		end
 	end
 end
+
+`ifdef SDRAM_CHECK_DIN
+// SIMULATION ONLY. MacLC.sdc drops the hold check from the clk_sys write data
+// registers into din_q. That is only valid if the data does not change on the
+// clk_64 edge that loads din_q. Report any write where it does.
+integer    chk_writes = 0;
+integer    chk_errors = 0;
+reg        chk_on = 0;
+reg  [1:0] chk_src = 0;
+wire       chk_start = (reset == 0) && !seq_busy && !ref_busy && !req_flp &&
+                       (req_dl || (req_cpu ? we : (req_eth && eth_we)));
+wire [15:0] chk_now = (chk_src == 2'd0) ? dl_din : (chk_src == 2'd1) ? din : eth_din;
+always @(posedge clk_64) begin
+	chk_on  <= chk_start;
+	chk_src <= req_dl ? 2'd0 : req_cpu ? 2'd1 : 2'd2;
+end
+always @(negedge clk_64) if (chk_on) begin
+	chk_writes <= chk_writes + 1;
+	if (chk_now !== din_q) begin
+		chk_errors <= chk_errors + 1;
+		$display("FAIL: write data source %0d changed as din_q loaded, %h -> %h",
+			chk_src, din_q, chk_now);
+	end
+end
+final $display("din_q check: %0d writes, %0d errors", chk_writes, chk_errors);
+`endif
 
 altddio_out
 #(

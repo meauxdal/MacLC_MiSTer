@@ -24,3 +24,10 @@
 /MacLC.qsf         text eol=lf
 /MacLC.qpf         text eol=lf
 /MacLC.sdc         text eol=lf
+
+# Preserve the existing committed CRLF form of these files.
+/files.qip         -text whitespace=cr-at-eol
+/rtl/swim.v        -text whitespace=cr-at-eol
+/rtl/floppy.v -text whitespace=cr-at-eol
+/verilator/architecture.md -text whitespace=cr-at-eol
+/verilator/sim_ram.v -text whitespace=cr-at-eol

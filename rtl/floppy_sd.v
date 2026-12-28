@@ -8,7 +8,7 @@
 //   floppy_sd_writer        SDRAM -> card, and the DC42 checksum rewrite
 //   eth_port_arb            shares sdram.v's DMA port with pds_enet
 
-module floppy_loader
+module floppy_loader #(parameter [63:0] REGION_WORDS = 64'h100000)
 (
 	input             clk_sys,
 	input             reset,
@@ -38,6 +38,9 @@ module floppy_loader
 	output reg [63:0] size,          // latched payload size (DC42 header removed)
 	output reg        readonly,      // latched at THIS slot's own mount pulse
 	output reg        raw_img,       // 1 = raw sector image (writable in stage 1)
+	output reg        has_tags,
+	output reg        is_moof,
+	output reg        moof_hd,
 	output reg        is_dc42,       // 1 = a DiskCopy 4.2 image was detected
 	// ── file block 0's first 42 words, kept for the SD writer ────────────
 	// The 84-byte DC42 header is stripped from SDRAM, so it is the one part
@@ -49,7 +52,7 @@ module floppy_loader
 	// Sniffed from the volume header so it survives a remount; not the
 	// file's size and not the drive's.
 	output reg        media_ds,
-	output reg  [7:0] dc42_fmt       // DC42 byte 0x50: 0=400K 1=800K 2=720K 3=1440K
+	output      [7:0] dc42_fmt       // DC42 byte 0x50: 0=400K 1=800K 2=720K 3=1440K
 	                                 // a DC42's size cannot give the geometry:
 	                                 // tags trail the data, so an 800K DC42 is
 	                                 // 838400 payload bytes and matches no
@@ -82,24 +85,42 @@ module floppy_loader
 	localparam S_DRAIN  = 3'd3;   // push words to SDRAM
 	localparam S_NEXT   = 3'd4;
 	localparam S_DONE   = 3'd5;
+	localparam S_REJECT = 3'd6;   // image does not fit its SDRAM region
+	localparam S_ABORT  = 3'd7;   // mount arrived mid-load: let hps_io finish
 
 	reg  [2:0] state;
 	reg [31:0] sec_total;         // sectors to stream (file size / 512)
+	reg [23:0] base_addr_l;
 	reg [23:0] file_word;         // word index within the FILE
-	reg        dc42;              // this image has a DiskCopy 4.2 header
-	reg        dc42_name_ok;
+	wire dc42, dc42_tags;
 	reg        old_ack;
 
-	// DC42 header words, sampled as sector 0 streams past. Tested on the RAW
-	// delivered word, not the swapped one:
-	//   word 0  byte 0  = d[7:0] : Pascal name length, 1..63
-	//   word 40 byte 80 = d[7:0] : disk-format byte (DC42 offset 0x50)
-	//   word 41         = d      : the magic, 16'h0001
 	localparam DC42_HDR_WORDS = 24'd42;   // 84 bytes
+
+	localparam [63:0] REGION_BYTES = REGION_WORDS * 64'd2;
+	wire region_valid = REGION_WORDS != 0 &&
+	                    {40'd0, base_addr} + REGION_WORDS <= 64'h1000000;
+	wire [63:0] file_words = (img_size_l >> 1) + {63'd0, img_size_l[0]};
 
 	wire [15:0] sw_data = {sd_buff_dout[7:0], sd_buff_dout[15:8]};   // byte swap,
 	// matching the old download path's `{ioctl_data[7:0], ioctl_data[15:8]}` —
 	// the read side depends on this byte order.
+
+	dc42_header disk_header (
+		.clk(clk_sys), .clear(state == S_RD && sd_lba == 0 && sd_buff_addr == 0 && sd_ack && sd_buff_wr),
+		.write_word(state == S_RD && sd_lba == 0 && sd_buff_addr < 13'd42 && sd_ack && sd_buff_wr),
+		.word_addr(sd_buff_addr[7:0]), .word_data(sd_buff_dout), .file_size(img_size_l),
+		.valid(dc42), .has_tags(dc42_tags), .disk_format(dc42_fmt), .data_bytes()
+	);
+
+	wire moof_sig, moof_valid, moof_ds, moof_hd_header;
+	wire header_wr = state == S_RD && sd_lba == 0 && sd_ack && sd_buff_wr;
+	moof_header moof_info (
+		.clk(clk_sys), .clear(reset || (header_wr && sd_buff_addr == 0)),
+		.write_word(header_wr && sd_buff_addr < 13'd11),
+		.word_addr(sd_buff_addr[7:0]), .word_data(sd_buff_dout), .file_size(img_size_l),
+		.signature(moof_sig), .valid(moof_valid), .double_sided(moof_ds), .hd_mfm(moof_hd_header)
+	);
 
 	// medium sidedness sniff: 400K and 800K are the same medium, nothing on
 	// the diskette records which it is, and the file's size cannot say (a
@@ -176,7 +197,7 @@ module floppy_loader
 	always @(posedge clk_sys) begin
 		if (reset) media_ds <= 1'b1;
 		else if (state == S_DONE)
-			media_ds <= !mdb_ok || (vol_blocks > SIDEDNESS_THRESHOLD);
+			media_ds <= moof_valid ? moof_ds : (!mdb_ok || vol_blocks > SIDEDNESS_THRESHOLD);
 	end
 
 	always @(posedge clk_sys) begin
@@ -185,26 +206,18 @@ module floppy_loader
 
 		if (reset) begin
 			state    <= S_IDLE;
+			base_addr_l <= 0;
 			sd_rd    <= 1'b0;
 			wr_req   <= 1'b0;
 			loading  <= 1'b0;
 			size     <= 64'd0;
 			readonly <= 1'b0;
 			raw_img  <= 1'b0;
-			dc42     <= 1'b0;
 			is_dc42  <= 1'b0;
-			dc42_fmt <= 8'd0;
+			has_tags <= 0;
+			is_moof <= 1'b0;
+			moof_hd <= 1'b0;
 		end else begin
-
-			// ── capture the DC42 signature as sector 0 streams in ──────────
-			if (state == S_RD && sd_buff_wr && sd_ack && sd_lba == 32'd0) begin
-				if (sd_buff_addr[7:0] == 8'd0)
-					dc42_name_ok <= (sd_buff_dout[7:0] >= 8'd1) && (sd_buff_dout[7:0] <= 8'd63);
-				else if (sd_buff_addr[7:0] == 8'd40)
-					dc42_fmt <= sd_buff_dout[7:0];      // DC42 byte 0x50
-				else if (sd_buff_addr[7:0] == 8'd41 && dc42_name_ok && sd_buff_dout == 16'h0001)
-					dc42 <= 1'b1;
-			end
 
 			case (state)
 
@@ -213,19 +226,23 @@ module floppy_loader
 				// UNMOUNT. readonly is latched here, at THIS slot's own pulse.
 				if (img_mounted) begin
 					readonly     <= img_readonly;
-					dc42         <= 1'b0;
-					dc42_name_ok <= 1'b0;
-					dc42_fmt     <= 8'd0;
+					base_addr_l  <= base_addr;
 					raw_img      <= 1'b0;
-					is_dc42      <= 1'b0;   // an unmount must not leave the old
-					                        // container flag standing
+					is_dc42      <= 1'b0;
+					has_tags     <= 1'b0;
+					is_moof <= 1'b0;
+					moof_hd <= 1'b0;
 					size         <= 64'd0;
-					if (img_size != 64'd0) begin
+					if (img_size != 0 && (!region_valid || img_size > REGION_BYTES + 64'd84)) begin
+						loading <= 0;
+						sd_rd <= 0;
+						wr_req <= 0;
+						state <= S_REJECT;
+					end else if (img_size != 64'd0) begin
 						// CEIL, not floor: a DC42 file is 84 + payload bytes and
 						// never ends on a block boundary, so a floor drops the
-						// last sector's tail. Main serves the partial block and
-						// the stale remainder drains past the payload end, well
-						// inside the floppy region. Raw images are 512-multiples,
+						// last sector's tail. S_DRAIN skips padding past EOF.
+						// Raw images are 512-multiples,
 						// so ceil == floor.
 						sec_total <= img_size[40:9] + {31'd0, |img_size[8:0]};
 						sd_lba    <= 32'd0;
@@ -252,19 +269,22 @@ module floppy_loader
 			end
 
 			S_WAIT: begin
-				state <= S_DRAIN;      // one cycle for buf_ram's read port
+				if (sd_lba == 0 && (dc42 ? (img_size_l <= 64'd84 ||
+				    img_size_l - 64'd84 > REGION_BYTES) : img_size_l > REGION_BYTES))
+					state <= S_REJECT;
+				else state <= S_DRAIN;
 			end
 
 			S_DRAIN: begin
 				if (!wr_req) begin
 					// Skip the DC42 header entirely: those words are not disk
 					// data and must not shift the payload.
-					if (dc42 && (file_word < DC42_HDR_WORDS)) begin
+					if ((dc42 && file_word < DC42_HDR_WORDS) || {40'd0, file_word} >= file_words) begin
 						file_word <= file_word + 24'd1;
 						drain_idx <= drain_idx + 8'd1;
 						if (drain_idx == 8'd255) state <= S_NEXT;
 					end else begin
-						wr_addr <= base_addr +
+						wr_addr <= base_addr_l +
 						           (dc42 ? (file_word - DC42_HDR_WORDS) : file_word);
 						wr_data <= buf_ram[drain_idx];
 						wr_req  <= 1'b1;
@@ -287,19 +307,80 @@ module floppy_loader
 				end
 			end
 
+			S_REJECT: begin
+				loading <= 0;
+				sd_rd <= 0;
+				wr_req <= 0;
+				size <= 0;
+				raw_img <= 0;
+				is_dc42 <= 0;
+				has_tags <= 0;
+				is_moof <= 1'b0;
+				moof_hd <= 1'b0;
+				done <= 1;
+				state <= S_IDLE;
+			end
+
 			S_DONE: begin
 				// Publish the payload size the guest should see: for DC42 that
 				// is the file minus its header. raw_img gates stage-1 writes.
-				size    <= dc42 ? (img_size_l - 64'd84) : img_size_l;   // 42 words
-				raw_img <= !dc42;
+				size    <= moof_sig && !moof_valid ? 64'd0 : (dc42 ? img_size_l - 64'd84 : img_size_l);   // 42 words
+				raw_img <= !dc42 && !moof_sig;
+				if (dc42_tags || moof_valid) readonly <= 1'b1;
 				is_dc42 <= dc42;
+				has_tags <= dc42_tags;
+				is_moof <= moof_valid;
+				moof_hd <= moof_valid && moof_hd_header;
 				loading <= 1'b0;
 				done    <= 1'b1;         // one pulse, AFTER the image is resident
 				state   <= S_IDLE;
 			end
 
+			S_ABORT: begin
+				// A mount pulse landed while a load was running (the OSD was
+				// used again before the first image finished). It used to be
+				// dropped, so the load went on with the NEW file mixed into
+				// the old one's SDRAM image. Restart from sector 0 instead,
+				// but only once hps_io has finished the transfer in flight,
+				// or its trailing sd_ack fall would be taken for sector 0.
+				if (!sd_ack) begin
+					if (img_size_l != 0 && (!region_valid ||
+					    img_size_l > REGION_BYTES + 64'd84)) begin
+						loading <= 0;
+						state   <= S_REJECT;
+					end else if (img_size_l != 64'd0) begin
+						sec_total <= img_size_l[40:9] + {31'd0, |img_size_l[8:0]};
+						sd_lba    <= 32'd0;
+						file_word <= 24'd0;
+						sd_rd     <= 1'b1;
+						state     <= S_RD;
+					end else begin
+						loading <= 1'b0;       // it was an unmount
+						state   <= S_IDLE;
+					end
+				end
+			end
+
 			default: state <= S_IDLE;
 			endcase
+
+			// ── a mount pulse outside S_IDLE aborts the load in flight ─────
+			// After the case so it wins this cycle. An SDRAM word withdrawn
+			// mid-flight is harmless: the restart rewrites every word from 0.
+			if (img_mounted && state != S_IDLE) begin
+				readonly     <= img_readonly;
+				base_addr_l  <= base_addr;
+				raw_img      <= 1'b0;
+				is_dc42      <= 1'b0;
+				has_tags <= 0;
+				is_moof <= 1'b0;
+				moof_hd <= 1'b0;
+				size         <= 64'd0;
+				wr_req       <= 1'b0;
+				sd_rd        <= 1'b0;
+				loading      <= 1'b1;
+				state        <= S_ABORT;
+			end
 		end
 	end
 
@@ -836,6 +917,50 @@ module eth_port_arb
 			default: grant <= G_NONE;
 			endcase
 		end
+	end
+
+endmodule
+
+// Shares the SDRAM download port between the image loaders and the write
+// committers, lowest index first. The grant is LOCKED until the winner drops
+// its request: switching mid-word abandons the word in flight, which costs a
+// sector two bytes. A new grant also waits for the last word's ack to fall.
+module floppy_dl_arb #(parameter N = 4)
+(
+	input                  clk,
+	input                  reset,
+	input                  hold,      // a ROM download has the port
+	input          [N-1:0] req,       // LEVEL: held until ack
+	input       [24*N-1:0] addr,
+	input       [16*N-1:0] data,
+	output reg     [N-1:0] ack,
+	output                 m_req,
+	output reg      [23:0] m_addr,
+	output reg      [15:0] m_data,
+	input                  m_ack
+);
+
+	reg [N-1:0] grant;                // one-hot; 0 = free
+	assign m_req = |(grant & req) && !hold;
+
+	integer i;
+	always @* begin
+		m_addr = 24'd0;
+		m_data = 16'd0;
+		ack    = {N{1'b0}};
+		for (i = 0; i < N; i = i + 1) if (grant[i]) begin
+			m_addr = m_addr | addr[24*i +: 24];
+			m_data = m_data | data[16*i +: 16];
+			ack[i] = m_ack && !hold;
+		end
+	end
+
+	always @(posedge clk) begin
+		if (reset || hold)        grant <= {N{1'b0}};
+		else if (|grant) begin
+			if (!(|(grant & req))) grant <= {N{1'b0}};
+		end
+		else if (!m_ack)          grant <= req & (~req + 1'b1);
 	end
 
 endmodule

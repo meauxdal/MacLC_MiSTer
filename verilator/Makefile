@@ -78,15 +78,17 @@ V_SRC = \
 	$(RTL)/ariel_ramdac.sv \
 	$(RTL)/pseudovia.sv \
 	$(RTL)/via6522.sv \
-	$(RTL)/adb.sv \
 	$(RTL)/adb_device.sv \
 	$(RTL)/asc.sv \
 	$(RTL)/v8_clocks.sv \
-	$(RTL)/ps2_kbd.sv \
-	$(RTL)/ps2_mouse.v \
 	$(RTL)/swim.v \
 	$(RTL)/floppy.v \
+	$(RTL)/floppy_moof.v \
 	$(RTL)/floppy_track_encoder.v \
+	$(RTL)/floppy_track_decoder.v \
+	$(RTL)/floppy_sd.v \
+	$(RTL)/mfm_write_decoder.v \
+	$(RTL)/dc42_header.v \
 	$(RTL)/mfm_track_encoder.v \
 	$(RTL)/scsi.v \
 	$(RTL)/cd_audio.sv \

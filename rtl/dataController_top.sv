@@ -118,10 +118,12 @@ module dataController_top(
 	// misc
 	input [1:0] insertDisk,
 	input [1:0] diskSides,
+	input [1:0] diskTags,
+	input [45:0] diskMoofBytes,
 	input [1:0] mediaSides, // the medium's own sidedness (plan Phase 6B)
 	input [1:0] diskMFM,    // disk is MFM-format (ISM path): {ext,int}
 	input [1:0] writeProtect, // 1 = this drive refuses writes: {ext,int}
-	// committed-sector SDRAM write port (internal drive only)
+	// committed-sector SDRAM write ports: internal, then external drive
 	output [21:0] wrSdAddr,
 	output [15:0] wrSdData,
 	output        wrSdReq,
@@ -131,6 +133,12 @@ module dataController_top(
 	output  [7:0] wrSdBufAddr,
 	output [15:0] wrSdBufData,
 	output        wrSdBufWr,
+	output [21:0] wrSdAddrExt,
+	output [15:0] wrSdDataExt,
+	output        wrSdReqExt,
+	input         wrSdAckExt,
+	output        wrCommitDoneExt,
+	output [21:0] wrCommitAddrExt,
 	input [1:0] diskHD,     // disk is 1.44MB HD (vs 720K DD): {ext,int}
 	output [1:0] diskEject,
 	output [1:0] diskMotor,
@@ -237,6 +245,7 @@ module dataController_top(
 );
 	
 	parameter SCSI_DEVS = 2;
+	parameter EXT_DRIVE = 0;   // 1 fits the second floppy drive
 	
 	// Mac-Plus-style sound DMA removed — ASC handles all audio in the LC core.
 
@@ -946,7 +955,7 @@ module dataController_top(
 	wire cb2_o, cb2_t;
 
 	// SWIM (IWM + ISM dual-mode floppy controller)
-	swim sw(
+	swim #(.EXT_DRIVE(EXT_DRIVE)) sw(
 		.clk(clk32),
 		.cep(clk8_en_p),
 		.cen(clk8_en_n),
@@ -972,6 +981,8 @@ module dataController_top(
 		.dataOut(swimDataOut),
 		.insertDisk(insertDisk),
 		.diskSides(diskSides),
+		.diskTags(diskTags),
+		.diskMoofBytes(diskMoofBytes),
 		.mediaSides(mediaSides),
 		.diskMFM(diskMFM),
 		.writeProtect(writeProtect),
@@ -982,6 +993,10 @@ module dataController_top(
 		.wrSdBufAddr(wrSdBufAddr),
 		.wrSdBufData(wrSdBufData),
 		.wrSdBufWr(wrSdBufWr),
+		.wrSdAddrExt(wrSdAddrExt), .wrSdDataExt(wrSdDataExt),
+		.wrSdReqExt(wrSdReqExt),   .wrSdAckExt(wrSdAckExt),
+		.wrCommitDoneExt(wrCommitDoneExt),
+		.wrCommitAddrExt(wrCommitAddrExt),
 		.diskHD(diskHD),
 		.diskEject(diskEject),
 		.diskMotor(diskMotor),

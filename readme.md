@@ -2,6 +2,10 @@
 
 An emulation core for the **Apple Macintosh LC** running on MiSTer FPGA.
 
+Run `git submodule update --init --recursive` before building or running
+the IIe tests. The [Apple IIe Card](rtl/Apple-IIe-Card) supplies the card
+RTL. The LC binding, status overlay and `tests/iie` stay here.
+
 Based on the [MacPlus MiSTer core](https://github.com/MiSTer-devel/MacPlus_MiSTer) by Sorgelig,
 which originated from the [Plus Too project](http://www.bigmessowires.com/plus-too/). The Mac LC
 emulates a Motorola 68020 CPU (via a modified TG68K core), the V8 gate array (video/glue),
@@ -55,10 +59,10 @@ Main (file transfer, PRAM, CD swapping), and the guest never sees them:
 
 | OSD slot | SCSI ID | Purpose |
 |---|---|---|
-| `Pri. disk (ID 0)` | **0** | Primary hard disk (boot device) |
-| `Disk (ID 1)` | **1** | Secondary hard disk |
-| `CD-ROM (ID 3)` | **3** | CD-ROM drive |
-| `Advanced > NVR` | — | PRAM/NVRAM save image (host channel) |
+| `HDD (SCSI ID 0)` | **0** | Primary hard disk (boot device) |
+| `HDD (SCSI ID 1)` | **1** | Secondary hard disk |
+| `CD-ROM (SCSI ID 3)` | **3** | CD-ROM drive |
+| `Advanced > PRAM image` | — | PRAM/NVRAM save image (host channel) |
 | *(no OSD entry)* | — | BlueSCSI Toolbox shared folder (host channel) |
 | *(no OSD entry)* | — | BlueSCSI Toolbox CD changer control (host channel) |
 
@@ -71,22 +75,17 @@ CD changer commands by the **ID 3** target — clients find them by INQUIRY, not
 
 The on-screen display exposes two SCSI slots:
 
-- **Pri. disk (ID 0)** — primary drive (SCSI ID 0), the usual boot device
-- **Disk (ID 1)** — secondary drive (SCSI ID 1)
+- **HDD (SCSI ID 0)** — primary drive, the usual boot device
+- **HDD (SCSI ID 1)** — secondary drive
 
-> **The disk IDs are 0 and 1** (they were 6 and 5 in earlier builds). The boot SCSI ID is stored in PRAM, so an existing install blessed for ID 6 will not boot until you run **Machine > Clear PRAM and reset** — or re-bless the volume for its new ID.
+> **The disk IDs are 0 and 1** (they were 6 and 5 in earlier builds). The boot SCSI ID is stored in PRAM, so an existing install blessed for ID 6 will not boot until you run **Advanced > Clear PRAM and reset** — or re-bless the volume for its new ID.
 
 Images use a raw SCSI format (same as the SCSI2SD project, documented
 [here](http://www.codesrc.com/mediawiki/index.php?title=HFSFromScratch)) with a `.vhd`,
 `.img`, or `.hda` extension. The SCSI disk is writable; data written from within the OS is
 persisted to the image file.
 
-Cold boots of System 6.0.8, 7.1, and 7.5.5 to the Finder desktop have been verified, and
-SCSI writes were validated. A blank 20 MB image with a partition table and SCSI driver is 
-included as `releases/empty_hdd.zip`; a matching image is also available from the
-[MacPlus core releases](https://github.com/MiSTer-devel/MacPlus_MiSTer/tree/master/releases).
-A tool to create hard-disk images (with driver and partition table) is available
-[here](https://diskjockey.onegeekarmy.eu/).
+Cold boots of System 6.0.8, 7.1, and 7.5.5 to the Finder desktop have been verified, and SCSI writes were validated. A tool to create hard-disk images (with driver and partition table) is available [here](https://diskjockey.onegeekarmy.eu/).
 
 Both drives can be mounted at once, with the CD-ROM alongside them — all three targets
 active on the bus is the normal, tested configuration.
@@ -95,7 +94,7 @@ active on the bus is the normal, tested configuration.
 
 The core emulates an Apple-compatible CD-ROM drive on **SCSI ID 3**:
 
-- **CD-ROM (ID 3)** — mounts a disc image (the disc auto-remounts at core start)
+- **CD-ROM (SCSI ID 3)** — mounts a disc image (the disc auto-remounts at core start)
 - **Advanced > CD-ROM drive** (Enabled/Disabled) — removes the drive from the SCSI bus entirely when disabled
 
 **The guest System must have a CD driver installed** — the stock Apple *CD-ROM* extension
@@ -126,7 +125,7 @@ commands and MiSTer's Main serves a folder on the SD card as shared storage.
 
 1. Put files in `games/MacLC/shared` on the SD card (or set `SHARED_FOLDER=` in
    `MiSTer.ini` to point elsewhere).
-2. Install the client, once: copy [`releases/BlueSCSI Toolkit for MiSTer.dsk`](releases/) to your `MACLC` folder, boot the Mac, and mount the image with **Floppy**. When it appears on the desktop, copy its contents to a folder on your boot volume, then eject it; you won't need it again. (The disk is not bootable, so don't mount it before the Mac has started.)
+2. Install the client, once: copy [`releases/BlueSCSI Toolkit for MiSTer.dsk`](releases/) to your `MACLC` folder, boot the Mac, and mount the image with **3.5 Floppy 1**. When it appears on the desktop, copy its contents to a folder on your boot volume, then eject it; you won't need it again. (The disk is not bootable, so don't mount it before the Mac has started.)
 3. Run **BlueSCSI SD Transfer** from that folder. It lists the shared folder: **Download** copies a file to the Mac, and **File → Upload File** copies one back to the SD card.
 
 Both directions are verified and perform at roughly 120 KB/s down and 170 KB/s up.
@@ -148,26 +147,18 @@ Note- this has not been fully tested yet.
 
 File transfer, CUE/BIN and CHD CD images, CD swapping and Ethernet need support in MiSTer's main executable. That support is upstream and ships in the official Main from **MiSTer_20261010** onward, so `update_all` or the standard updater is all you need — no custom binary. With an older Main the core still boots and runs; those features are simply unavailable.
 
-## Apple IIe Card
-
-Run Apple's IIe Startup software on the Mac. The **Apple IIe Card** menu
-provides reset and Option Panel shortcuts. Choose **Drive + joystick** or
-**Two drives** under **Y-cable**, then use **Apply and reset**.
-**Advanced > Floppy writes** also controls the IIe drives.
-
-**Before selecting a IIe disk**, use a Main_MiSTer build with 16-bit mount
-notices for slots 8 and 9, long extension filters and Mac LC disk conversion.
-Older versions can remount SCSI ID 0 when you select a IIe disk.
-
-For source builds, run `git submodule update --init rtl/Apple-IIe-Card`
-before opening `MacLC.qpf`. The [card repository](rtl/Apple-IIe-Card)
-provides the RTL and technical documentation.
-
 ## Floppy disk support
 
-**Floppy reading and writing work** — 800 KB GCR and 1.44 MB MFM. Mount images through the OSD's **Floppy** slot.
+Use a Main build that supports long extension lists, 16-bit mount notifications
+and hexadecimal slot numbers before selecting Floppy 2 or either IIe drive.
+Older builds can replace the disk mounted at SCSI ID 0. The IIe drives also
+need Mac LC image conversion in Main for formats other than WOZ.
 
-Writes are **off by default**: with **Advanced > Floppy writes** set to Off, disks mount write-protected, exactly like a locked physical floppy. Set it to On to write to and format disks (Mac 800K and 1.44 MB, DOS 720K and 1.44 MB, 400K MFS); changes are saved back to the image file and survive eject, remount and power cycles. An image that is read-only on the SD card stays write-protected whatever the option says.
+**Floppy reading and writing work** — 800 KB GCR and 1.44 MB MFM. Mount images through the OSD's **3.5 Floppy** slots.
+
+**MOOF** (`.moof`): read-only bitstreams up to 4 MiB. Supported geometries are 400 KB and 800 KB GCR and 1.44 MB HD MFM.
+
+Raw and untagged DiskCopy images support writing and formatting (Mac 800K and 1.44 MB, DOS 720K and 1.44 MB, 400K MFS), and changes are saved back to the image file and survive eject, remount and power cycles. **Floppy Write Protect** is the disk's write-protect tab: set it to On and the next disk you insert mounts write-protected. It is read at insert, so it doesn't change a disk that's already in the drive. An image that is read-only on the SD card is always write-protected.
 
 Both common image formats are auto-detected — no conversion needed:
 
@@ -200,7 +191,7 @@ The natural flow is the real-Mac one:
   copes, but may complain — real Macs never experience this (their drives only eject
   under software control), so prefer the eject-first flow.
 
-The **Floppy** slot is the LC's internal SuperDrive, the drive the Mac boots from and the only one that can read 1.44 MB MFM disks. The LC has no external floppy port, so there is only one drive.
+The LC could be ordered with a second internal SuperDrive in place of its hard disk, so the core has both: **3.5 Floppy 1** and **3.5 Floppy 2**. Both read and write every supported format, and the SCSI hard disks stay available. The Apple IIe Card sees both as SmartPort drives.
 
 ### Booting from a floppy
 
@@ -216,8 +207,8 @@ the real-time clock — is backed by a persistent NVRAM image:
 
 - **Save:** PRAM is written back when you open the OSD.
 - **Load:** the PRAM image is loaded automatically when the core starts.
-- **Switch:** mounting a different image with **Advanced > NVR** while the Mac is running does not disturb it: the OSD shows **Changes pending**, and **Apply and reset** restarts the Mac once on the new PRAM. The running Mac's settings are not saved into the newly mounted file.
-- **Clear:** **Machine > Clear PRAM and reset** clears PRAM and resets the machine (a fresh, default PRAM).
+- **Switch:** select a different image with **Advanced > PRAM image**. The OSD shows **Changes pending** until **Apply and reset** restarts the Mac with the new PRAM. Ejecting the image cancels the pending selection.
+- **Clear:** **Advanced > Clear PRAM and reset** clears PRAM and the selected image, then resets the machine.
 
 A default PRAM image is included as `releases/MacLC.nvr`.
 
@@ -250,12 +241,12 @@ passes. Back up your original ROM, then copy the patched file to your `MACLC` fo
 
 ## Display
 
-The core supports two monitors/resolutions, selectable under **Video > Monitor** (applied on **Apply and reset**):
+The core supports two monitors/resolutions, selectable under **Audio & Video > Monitor** (applied on **Apply and reset**):
 
 - **640×480 VGA** (supports 256-colors only)
 - **512×384 12" RGB** (the LC's "Macintosh 12-inch RGB Display")
 
-All the LC's colour depths render — 1, 2, 4, 8 and 16bpp (16bpp only at 512×384, because of VRAM limitations). **Video > Aspect ratio** and **Video > Scale** apply immediately. The "Original" aspect ratio is true **4:3** for both monitor modes (both LC screens are 4:3 — 640×480 and 512×384), so integer scaling fits every common panel, including 1280×1024 (5:4) displays.
+All the LC's colour depths render — 1, 2, 4, 8 and 16bpp (16bpp only at 512×384, because of VRAM limitations). **Audio & Video > Aspect ratio** and **Audio & Video > Scale** apply immediately. The "Original" aspect ratio is true **4:3** for both monitor modes (both LC screens are 4:3 — 640×480 and 512×384), so integer scaling fits every common panel, including 1280×1024 (5:4) displays.
 
 ### Fixed-frequency displays (e.g. 1280×1024 / SXGA panels)
 

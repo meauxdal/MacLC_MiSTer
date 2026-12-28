@@ -98,7 +98,7 @@ module tb_ism_reinit;
 		.driveSel(driveSel),
 		.dataOut(dataOut),
 		.insertDisk(2'b01),
-		.diskSides(2'b01),
+		.diskSides(2'b01), .diskTags(2'b00), .diskMoofBytes(46'd0),
 		.mediaSides(2'b11),   // medium unknown: never lowers the ceiling
 		.diskMFM(2'b01),
 		.diskHD(2'b01),

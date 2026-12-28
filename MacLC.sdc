@@ -1,4 +1,7 @@
 # MacLC project timing constraints (read after sys/sys_top.sdc).
+# A post-fit check must reject a partially loaded file, even if read_sdc
+# logs its error and returns control to the caller.
+set maclc_sdc_loaded 0
 #
 # ----------------------------------------------------------------------------
 # TG68 kernel — two-period credit (restored 2026-09-15 after the loop fix);
@@ -155,11 +158,20 @@ set_multicycle_path -hold  -end 1 -to [get_keepers {*periph_din_reg*}]
 # quasi-static words_per_line bus into addrController's VRAM write packing —
 # incoherent only across a monitor/depth change, when the guest redraws the
 # whole screen anyway.
-set_clock_groups -asynchronous -group [get_clocks {emu|pllv|*|divclk}]
+set native_video_clocks [get_clocks {emu|pllv|*|divclk}]
+if {[get_collection_size $native_video_clocks] == 0} {
+    error "Native video PLL clock was not found"
+}
+set_clock_groups -asynchronous -group $native_video_clocks
 
 # Belt-and-braces documentation of the synchronizer heads (redundant with the
 # clock group above, harmless).
-set_false_path -to [get_keepers {*vmode_meta* *monid_meta* *tbyp_meta* *tsel_meta*}]
+set_false_path -to [get_keepers {*vmode_meta* *monid_meta*}]
+# Test-pattern controls can be constants and disappear during synthesis.
+set native_test_meta [get_keepers -nowarn {*tbyp_meta* *tsel_meta*}]
+if {[get_collection_size $native_test_meta] != 0} {
+    set_false_path -to $native_test_meta
+}
 set_false_path -to [get_keepers {*vidrst_meta* *vbl_meta* *hbl_meta*}]
 
 # ----------------------------------------------------------------------------
@@ -216,8 +228,45 @@ set SDRAM_OUT [get_ports {SDRAM_A[*] SDRAM_BA[*] SDRAM_DQ[*] SDRAM_DQMH SDRAM_DQ
 set_output_delay -clock sdram_clk -max  2.0 $SDRAM_OUT
 set_output_delay -clock sdram_clk -min -0.8 $SDRAM_OUT
 
+# ----------------------------------------------------------------------------
+# SDRAM write data, clk_sys -> clk_mem: no hold check (2026-12-24).
+# ----------------------------------------------------------------------------
+# clk_sys and clk_mem leave the PLL on separate global networks, so every path
+# that launches and captures on the same edge needs about 2 ns of routing
+# added for hold. The write data into sdram|din_q is the largest group of
+# them, 16 bits from each of three sources.
+#
+# The check protects nothing here, because the data does not move on the edge
+# that loads it. Each source is set no later than its request and is held
+# until the controller has answered, at least one clk_mem after the load:
+#   sdram_din_q    the CPU holds its data until after AS rises
+#   sdram_dldin_q  floppy_sd.v and the ROM loader wait for dl_ack
+#   m_din          eth_port_arb loads it one clk_sys before m_req
+# SDRAM_CHECK_DIN in rtl/sdram.v tests this in simulation. Run it after any
+# change to a write source. Setup is still checked. CPU addresses, byte enables
+# and requests keep both checks: the floppy window is muxed into them, so they
+# do change under a waiting request.
+set sdram_write_load [get_registers -nowarn {*sdram|din_q[*]*}]
+foreach source_pattern {
+    {*emu|sdram_din_q[*]*} {*emu|sdram_dldin_q[*]*} {*eth_port_arb_i|m_din[*]*}
+} {
+    set source [get_registers -nowarn $source_pattern]
+    if {[get_collection_size $source] != 0 && [get_collection_size $sdram_write_load] != 0} {
+        set_false_path -hold -from $source -to $sdram_write_load
+    } else {
+        # Safe: the paths are then checked for hold as before.
+        post_message -type warning "SDRAM write data hold exception found no registers for $source_pattern"
+    }
+}
+
+# DDR3 port reset synchronizer (rtl ddr_mem_reset_meta, present in every build).
+set ddr_mem_reset_head [get_registers -nowarn {*ddr_mem_reset_meta}]
+if {[get_collection_size $ddr_mem_reset_head] != 0} {
+    set_false_path -to $ddr_mem_reset_head
+}
+
 # Ethernet mailbox bridge (ddram_cdc pds_bridge, clk_sys -> clk_mem).
-# Payloads stay held across the toggle round
+# Absent with MACLC_NO_ETHERNET. Payloads stay held across the toggle round
 # trip, so their paths get a bounded delay instead of a full cut.
 set ethernet_cdc [get_registers -nowarn {*pds_bridge|*}]
 if {[get_collection_size $ethernet_cdc] != 0} {
@@ -234,3 +283,28 @@ if {[get_collection_size $ethernet_cdc] != 0} {
     set_max_delay 30.0 -from $ethernet_response -to $ethernet_response_regs
     set_false_path -hold -from $ethernet_response -to $ethernet_response_regs
 }
+# Fitter-only setup margin on the tightest HDMI scaler paths. Sign-off still
+# checks the real PLL period.
+if {$::quartus(nameofexecutable) eq "quartus_fit"} {
+    set hdmi_out_clk [get_clocks -nowarn {pll_hdmi|pll_hdmi_inst|altera_pll_i|cyclonev_pll|counter[0].output_counter|divclk}]
+    if {[get_collection_size $hdmi_out_clk] == 1} {
+        set hdmi_target [expr {[get_clock_info -period $hdmi_out_clk] - 0.300}]
+        # line end wraps the horizontal counter and enables the vertical
+        # ones, frame end wraps those, horizontal accumulator feeds the
+        # interpolation direction
+        foreach {hdmi_src hdmi_dst} {
+            {ascal:ascal|o_hcpt[*]}
+            {ascal:ascal|o_hcpt[*] ascal:ascal|o_vcpt_pre3[*] ascal:ascal|o_vcpt_pre2[*] ascal:ascal|o_vcpt_pre[*] ascal:ascal|o_vcpt[*]}
+            {ascal:ascal|o_vcpt_pre3[*]}
+            {ascal:ascal|o_vcpt_pre3[*] ascal:ascal|o_sync ascal:ascal|o_bibu}
+            {ascal:ascal|o_hacc[*]}
+            {ascal:ascal|o_dir[*]}
+        } {
+            set_max_delay -from [get_registers $hdmi_src] -to [get_registers $hdmi_dst] $hdmi_target
+        }
+        post_message "HDMI scaler fitter target $hdmi_target ns"
+    } else {
+        post_message -type warning "HDMI output clock not found, no scaler fitter margin"
+    }
+}
+set maclc_sdc_loaded 1

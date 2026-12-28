@@ -900,13 +900,44 @@ static RunResult run_read(Mode mode, int sectors, int ds, int gap, int hps_lat,
 	return res;
 }
 
+// NetBSD mac68k sbc_pdma_out(): polls BSR for DRQ + phase match before each
+// byte or 60-byte burst and once more after the last byte, then writes one
+// extra byte to release the last ACK. That byte must not wait for the final
+// flush: a bus error there panics the kernel.
+static bool sbc_ready() {
+	for (int i = 0; i < 50000; i++)
+		if ((reg_read(RREG_BSR) & 0x48) == 0x48) return true;
+	return false;
+}
+
+static bool sbc_pdma_out(int len, int gap) {
+	int d = 0;
+	auto w1 = [&]() {
+		uint16_t w = ((uint16_t)ramp(d) << 8) | ramp(d);
+		d++;
+		return sbc_ready() && dma_write16(false, w, gap);
+	};
+	while (len - d >= 64) {
+		for (int i = 0; i < 4; i++) if (!w1()) return false;
+		if (!sbc_ready()) return false;
+		for (int i = 0; i < 30; i++, d += 2)
+			if (!dma_write16(true, ((uint16_t)ramp(d) << 8) | ramp(d + 1), gap))
+				return false;
+	}
+	while (d < len) if (!w1()) return false;
+	if (!sbc_ready()) return false;
+	uint64_t t = cyc;
+	return dma_write16(false, 0, gap) && cyc - t < 64;
+}
+
 // ---------------- one full WRITE(6) run ----------------
 // Host blind-writes the ramp; the HPS model captures the target's 512-byte
 // flushes; verify the captured image equals the ramp. Modes: byte, word
 // (a "longword" write is just two word cycles on this hardware — no
 // second-word latch on the write side).
 static RunResult run_write(bool word_mode, int sectors, int gap, int hps_lat,
-                           int scsi_id, int id_slot, bool detail_log) {
+                           int scsi_id, int id_slot, bool detail_log,
+                           bool sbc = false) {
 	RunResult res;
 	uint64_t cyc0 = cyc;
 	reset_dut(id_slot);
@@ -931,15 +962,17 @@ static RunResult run_write(bool word_mode, int sectors, int gap, int hps_lat,
 
 	const int len = sectors * 512;
 	bool aborted = false;
-	if (word_mode) {
+	if (sbc) {
+		if (!sbc_pdma_out(len, gap)) { res.dreq_timeout = true; aborted = true; }
+	} else if (word_mode) {
 		for (int d = 0; d < len && !aborted; d += 2) {
 			uint16_t w = ((uint16_t)ramp(d) << 8) | ramp(d + 1);
-			if (!dma_write16(true, w, 3)) { res.dreq_timeout = true; aborted = true; }
+			if (!dma_write16(true, w, gap)) { res.dreq_timeout = true; aborted = true; }
 		}
 	} else {
 		for (int d = 0; d < len && !aborted; d++) {
 			uint16_t w = ((uint16_t)ramp(d) << 8) | ramp(d);
-			if (!dma_write16(false, w, 3)) { res.dreq_timeout = true; aborted = true; }
+			if (!dma_write16(false, w, gap)) { res.dreq_timeout = true; aborted = true; }
 		}
 	}
 
@@ -2147,12 +2180,13 @@ int main(int argc, char** argv) {
 	}
 
 	// write-mode single runs (separate path: verifies the flushed image)
-	if (one_mode && (!strcmp(one_mode, "wbyte") || !strcmp(one_mode, "wword"))) {
+	if (one_mode && (!strcmp(one_mode, "wbyte") || !strcmp(one_mode, "wword") || !strcmp(one_mode, "wsbc"))) {
 		bool wm = !strcmp(one_mode, "wword");
 		int gap = one_gap >= 0 ? one_gap : 3;
 		printf("RUN mode=%s sectors=%d gap=%d hps=%d id=%d\n",
 		       one_mode, sectors, gap, hps_lat, scsi_id);
-		RunResult r = run_write(wm, sectors, gap, hps_lat, scsi_id, id_slot, true);
+		RunResult r = run_write(wm, sectors, gap, hps_lat, scsi_id, id_slot, true,
+		                        !strcmp(one_mode, "wsbc"));
 		printf("=> sel=%d cmd=%d timeout=%d mismatches=%d first_bad=%d "
 		       "status=%02x msg=%02x flushes=%llu cycles=%llu\n",
 		       r.selected, r.cmd_sent, r.dreq_timeout, r.mismatches, r.first_bad,
@@ -2231,14 +2265,14 @@ int main(int argc, char** argv) {
 	// ---- write sweep (gap only; writes have no host sampling point) ----
 	for (int hi = 0; hi < 2; hi++) {
 		int hl = hps_list[hi];
-		for (int wm = 0; wm < 2; wm++) {
+		for (int wm = 0; wm < 3; wm++) {
 			printf("\n=== mode=%s sectors=%d hps_latency=%d ===\n        gap:",
-			       wm ? "wword" : "wbyte", sectors, hl);
+			       wm == 2 ? "wsbc" : wm ? "wword" : "wbyte", sectors, hl);
 			for (int g : gap_list) printf("%6d", g);
 			printf("\n            ");
 			int first_bad_gap = -1;
 			for (int g : gap_list) {
-				RunResult r = run_write(wm != 0, sectors, g, hl, scsi_id, id_slot, false);
+				RunResult r = run_write(wm == 1, sectors, g, hl, scsi_id, id_slot, false, wm == 2);
 				if (r.dreq_timeout) { printf("     T"); total_fail++; }
 				else if (!r.selected || !r.cmd_sent) { printf("     S"); total_fail++; }
 				else if (r.mismatches) {
@@ -2251,7 +2285,7 @@ int main(int argc, char** argv) {
 			printf("\n");
 			if (first_bad_gap >= 0) {
 				printf("--- detail of first failing cell: gap=%d ---\n", first_bad_gap);
-				run_write(wm != 0, sectors, first_bad_gap, hl, scsi_id, id_slot, true);
+				run_write(wm == 1, sectors, first_bad_gap, hl, scsi_id, id_slot, true, wm == 2);
 			}
 		}
 	}
