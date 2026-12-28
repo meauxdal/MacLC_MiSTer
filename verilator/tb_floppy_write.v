@@ -116,7 +116,7 @@ wire [63:0] file_bytes = ldr_size;
 floppy_sd_writer #(.ACK_TIMEOUT_BITS(16)) wr (
 	.clk(clk), .reset(!pll_locked), .img_mounted(img_mounted),
 	.commit_done(wc_done), .commit_addr(wc_commit_addr),
-	.write_ok(~flp_wp), .loader_busy(ldr_loading), .dc42(ldr_dc42),
+	.write_ok(~ldr_ro), .loader_busy(ldr_loading), .dc42(ldr_dc42),
 	.flush_req(1'b0), .file_blocks(file_bytes[21:9]), .file_tail(|file_bytes[8:0]),
 	.img_base(24'h600000), .hdr_addr(hdr_addr), .hdr_data(hdr_data),
 	.mem_req(mem_req), .mem_addr(mem_addr), .mem_ack(mem_ack), .mem_dout(mem_dout),
@@ -237,7 +237,7 @@ end
 wire [6:0]  dbg_track;
 wire        dbg_side;
 
-swim dut (
+swim #(.WR_QUIET(24'd2000)) dut (
 	.clk(clk), .cep(cep), .cen(cen), ._reset(_reset),
 	.selectSWIM(selectSWIM), ._cpuRW(_cpuRW), ._cpuUDS(_cpuUDS),
 	.dataIn(dataIn), .cpuAddrRegHi(cpuAddrRegHi), .SEL(SEL),
@@ -651,16 +651,16 @@ initial begin
 	$display("=== W3: write-protect toggled between writes ===");
 	seek(10, 0, 0);
 	wr_osd = 0;                                  // protected: must not land
-	repeat (100) @(posedge clk);
+	repeat (3000) @(posedge clk);         // outlasts WR_QUIET
 	guest_write(2, 301, 0, 10, 0);
 	wr_osd = 1;
-	repeat (100) @(posedge clk);
+	repeat (3000) @(posedge clk);         // outlasts WR_QUIET
 	guest_write(5, 302, 1, 10, 0);
 	wr_osd = 0;
-	repeat (100) @(posedge clk);
+	repeat (3000) @(posedge clk);         // outlasts WR_QUIET
 	guest_write(6, 303, 0, 10, 0);
 	wr_osd = 1;
-	repeat (100) @(posedge clk);
+	repeat (3000) @(posedge clk);         // outlasts WR_QUIET
 	guest_write(7, 304, 1, 10, 0);
 	wait_idle(40000000);
 	check_all("W3", 1);

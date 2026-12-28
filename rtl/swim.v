@@ -63,7 +63,9 @@ module swim
 	parameter [8:0] WR_VOID_PERIOD = 9'd259,
 	// 1 fits the second drive. At 0 its lines float high, so the driver's
 	// boot probe finds no drive 2, as on a one-floppy LC.
-	parameter EXT_DRIVE = 0
+	parameter EXT_DRIVE = 0,
+	// floppy.v's WR_QUIET. A parameter only so a bench can shrink it.
+	parameter [23:0] WR_QUIET = 24'hFFFFFF
 )
 (
 	input clk,
@@ -107,8 +109,8 @@ module swim
 	input         wrSdAckExt,
 	output        wrCommitDoneExt,
 	output [21:0] wrCommitAddrExt,
-	input [1:0] writeProtect, // 1 = this drive refuses writes: the OSD write
-	                        // enable is off or the slot mounted read-only.
+	input [1:0] writeProtect, // 1 = this drive refuses writes: the OSD's
+	                        // Floppy write is off or the image is read-only.
 	                        // The container is NOT a term -- DC42 is writable
 	                        // (floppy_slot.sv; the writer does the
 	                        // two-block RMW). Drives WRTPRT.
@@ -322,7 +324,7 @@ module swim
 	// are all reached with PA5. On hdsel_cb machines Mode[5] matters.
 	wire effSEL = SEL;
 
-	floppy floppyInt
+	floppy #(.WR_QUIET(WR_QUIET)) floppyInt
 	(
 		.clk(clk),
 		.cep(cep),
@@ -406,7 +408,7 @@ module swim
 	);
 
 	generate if (EXT_DRIVE) begin : ext
-	floppy floppyExt
+	floppy #(.WR_QUIET(WR_QUIET)) floppyExt
 	(
 		.clk(clk),
 		.cep(cep),

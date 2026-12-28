@@ -15,9 +15,13 @@
  *   T4  write to drive 1 while disk 2 reloads
  *   T5  a read-only disk 2 refuses writes, drive 1 still takes them
  *   T6  ejecting disk 2 leaves disk 1 in, and the reverse
+ *   T7  the Floppy write option, changed with both disks in: Off refuses
+ *       writes on both drives, On takes them again, and Off in the middle of
+ *       a sector lets that sector finish and reach the file
  *   +mfm: 1.44 MB disks instead. Write a sector on each drive the way the
  *   driver saves a file (find its ID field, then write the data field), then
- *   read sectors back from both.
+ *   read sectors back from both. Then the option Off, and a read-only disk:
+ *   neither SDRAM nor the file may change.
  *
  * Build + run (Verilator 5.x, from verilator/, in WSL):
  *   verilator --binary -j 0 -O3 -Wno-fatal -Wno-lint -Wno-MULTIDRIVEN \
@@ -55,6 +59,7 @@ function [23:0] base_of(input integer d); base_of = d ? 24'h800000 : 24'h600000;
 reg   [1:0] img_mounted = 0;
 reg  [63:0] img_size = 0;
 reg         img_readonly = 0;
+reg         write_enable = 1;        // the OSD's Floppy write
 reg   [1:0] sd_ack = 0;
 reg  [12:0] sd_buff_addr = 0;
 reg  [15:0] sd_buff_dout = 0;
@@ -80,6 +85,7 @@ generate for (fd = 0; fd < 2; fd = fd + 1) begin : drive
 	floppy_slot #(.BASE_WORD(BASE), .EMPTY_CY(26'd2000)) slot (
 		.clk(clk), .reset(!pll_locked),
 		.img_mounted(img_mounted[fd]), .img_size(img_size), .img_readonly(img_readonly),
+		.write_enable(write_enable),
 		.sd_lba(sd_lba[fd]), .sd_rd(sd_rd[fd]), .sd_wr(sd_wr[fd]), .sd_ack(sd_ack[fd]),
 		.sd_buff_addr(sd_buff_addr), .sd_buff_dout(sd_buff_dout), .sd_buff_wr(sd_buff_wr),
 		.sd_buff_din(sd_buff_din[fd]),
@@ -234,7 +240,7 @@ reg [3:0]  cpuAddrRegHi = 0;
 wire [15:0] dataOut;
 wire  [7:0] dskReadData = dskodd_q ? flp_dout[7:0] : flp_dout[15:8];
 
-swim #(.EXT_DRIVE(1)) dut (
+swim #(.EXT_DRIVE(1), .WR_QUIET(24'd2000)) dut (
 	.clk(clk), .cep(cep), .cen(cen), ._reset(_reset),
 	.selectSWIM(selectSWIM), ._cpuRW(_cpuRW), ._cpuUDS(_cpuUDS),
 	.dataIn(dataIn), .cpuAddrRegHi(cpuAddrRegHi), .SEL(SEL),
@@ -570,7 +576,7 @@ function integer mfm_ofs(input integer t, input side, input integer n);
 	mfm_ofs = ((t*2 + side)*18 + n - 1) * 512;
 endfunction
 
-task mfm_write(input integer t, input side, input integer n);
+task mfm_write(input integer t, input side, input integer n, input accept);
 	integer q;
 	reg [7:0] b;
 begin
@@ -589,7 +595,7 @@ begin
 	swim_rd(4'h2, b);
 	if (b) begin errors = errors + 1; $display("FAIL: ISM error %h during the write", b); end
 	swim_wr(4'h6, 8'h18);
-	for (q = 0; q < 512; q = q + 1) gold[drv][mfm_ofs(t, side, n) + q] = pay[q];
+	if (accept) for (q = 0; q < 512; q = q + 1) gold[drv][mfm_ofs(t, side, n) + q] = pay[q];
 end
 endtask
 
@@ -623,11 +629,23 @@ begin
 		ism_drive(d);
 		SEL = 1; repeat (20) @(posedge clk); ism_strobe(3'b001); SEL = 0;
 	end
-	ism_drive(1); mfm_write(2, 1, 7);
-	ism_drive(0); mfm_write(1, 0, 12);
+	ism_drive(1); mfm_write(2, 1, 7, 1);
+	ism_drive(0); mfm_write(1, 0, 12, 1);
 	check_all("a write on each drive");
 	ism_drive(1); mfm_read(2, 1, 7); mfm_read(2, 1, 12);
 	ism_drive(0); mfm_read(1, 0, 12);
+
+	option(0);
+	ism_drive(1); mfm_write(2, 1, 9, 0);
+	ism_drive(0); mfm_write(1, 0, 3, 0);
+	check_all("option Off");
+	option(1);
+	ism_drive(1); mfm_write(2, 1, 9, 1);
+	check_all("option On again");
+	mount(1, 1);
+	wait_idle;
+	ism_drive(1); mfm_write(2, 1, 11, 0);
+	check_all("read-only disk 2");
 end
 endtask
 
@@ -672,6 +690,23 @@ task expect_ins(input [1:0] want, input [255:0] tag);
 	else $display("ok   [%0s] inserted %b", tag, dsk_ins);
 endtask
 
+// WR_QUIET is shortened below, so this outlasts it
+task option(input on);
+begin
+	write_enable = on;
+	repeat (3000) @(posedge clk);
+end
+endtask
+
+task expect_wp(input [1:0] want, input [255:0] tag);
+	reg [1:0] got;
+begin
+	got = {dut.ext.floppyExt.writeLocked, dut.floppyInt.writeLocked};
+	if (got !== want) begin errors = errors + 1; $display("FAIL [%0s]: locked %b, expected %b", tag, got, want); end
+	else $display("ok   [%0s] locked %b", tag, got);
+end
+endtask
+
 task gcr_main;
 	integer k;
 begin
@@ -713,6 +748,35 @@ begin
 	expect_ins(2'b11, "T6 disk 2 back");
 	SEL = 0; sel_drive(0); drive_wr(1'b1, 1'b1, 1'b1);
 	expect_ins(2'b10, "T6 eject disk 1");
+	dut.floppyInt.ejectIndicatorTimer = 24'd1;
+	repeat (20) @(posedge clk);
+	mount(0, 0); wait_idle;
+	expect_ins(2'b11, "T7 disk 1 back");
+
+	option(0); expect_wp(2'b11, "T7 Off");
+	sel_drive(0); guest_write(33, 0, 1, 0);
+	sel_drive(1); guest_write(42, 1, 2, 0);
+	check_all("T7 Off");
+	option(1); expect_wp(2'b00, "T7 On");
+	sel_drive(0); guest_write(33, 0, 1, 1);
+	sel_drive(1); guest_write(42, 1, 2, 1);
+	check_all("T7 On");
+	fork
+		guest_write(43, 0, 3, 1);
+		begin : off_mid_sector
+			integer g;
+			g = 0;
+			while (!dut.ext.floppyExt.wrpath.writeBusyReg && g < 40000000) begin @(posedge clk); g = g + 1; end
+			repeat (60000) @(posedge clk);
+			if (!dut.ext.floppyExt.wrpath.wrBusy) begin errors = errors + 1; $display("FAIL [T7]: not writing when the option changed"); end
+			write_enable = 0;
+			repeat (20) @(posedge clk);
+			expect_wp(2'b01, "T7 Off mid-sector");
+		end
+	join
+	repeat (3000) @(posedge clk);
+	check_all("T7 Off mid-sector");
+	expect_wp(2'b11, "T7 after the sector");
 end
 endtask
 

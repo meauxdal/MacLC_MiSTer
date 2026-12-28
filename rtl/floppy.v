@@ -66,6 +66,10 @@ module floppy
 	// drive answers every register as before but cannot accept a byte.
 	parameter WRITE_SUPPORT = 1,
 
+	// A change of writeProtect waits for this many clocks without a write
+	// (0.5 s at clk_sys), so that it never cuts into a sector or a format.
+	parameter [23:0] WR_QUIET = 24'hFFFFFF,
+
 	// MFM byte cadence, in cep ticks: 129 = 16us (HD), 259 = 32us (DD) at
 	// 8.125 MHz. Parameterised ONLY so a bench can shrink a revolution from
 	// ~4.3 M clocks to something that runs in seconds -- one MFM sector is 682
@@ -101,8 +105,9 @@ module floppy
 	                             // access spans several cen ticks; the
 	                             // !writeBusyReg guard below is what makes that
 	                             // one byte. MacPlus's hardware-proven shape.
-	input        writeProtect,   // 1 = refuse writes (OSD off / img_readonly /
-	                             // a DC42 mount). Also drives WRTPRT.
+	input        writeProtect,   // 1 = refuse writes: the OSD's Floppy write is
+	                             // off, or the image is read-only. May change
+	                             // at any time; see writeLocked.
 	// IWM Q7: the CPU has put the drive in WRITE MODE. It bounds the write as
 	// a whole for the encoder's format relay, and nothing
 	// else consumes it. ★ writeBusyReg alone is NOT a substitute: it drops at
@@ -261,6 +266,19 @@ module floppy
 	reg [6:0] driveTrack;
 	reg driveSide;
 	reg [7:0] diskDataIn; // incoming byte from the floppy disk
+
+	// writeProtect as the drive applies it, to WRTPRT and to both write paths.
+	// An empty drive, or a Mac in reset, takes a change at once.
+	reg         writeLocked = 1'b1;
+	reg  [23:0] writeQuiet = 24'd0;
+	wire        writing;
+	always @(posedge clk) begin
+		if (!insertDisk || !_reset)      writeLocked <= writeProtect;
+		else if (writeQuiet == WR_QUIET) writeLocked <= writeProtect;
+
+		if (writing)                     writeQuiet <= 24'd0;
+		else if (writeQuiet != WR_QUIET) writeQuiet <= writeQuiet + 24'd1;
+	end
 	
 	// read drive registers
 	// Drive-ID sense bits. Our register index = {ca2,ca1,ca0,SEL}; physically the
@@ -310,7 +328,7 @@ module floppy
 		          // produces. See the disk_switched block below.
 		~(driveTrack == 7'h00), // TK0: track 0 indicator
 		driveRegs[`DRIVE_REG_MOTORON], // motor on
-		~writeProtect, // WRTPRT: 0 = locked, 1 = write enabled
+		~writeLocked, // WRTPRT: 0 = locked, 1 = write enabled
 		1'b1, // STEP = complete
 		driveRegs[`DRIVE_REG_CSTIN], // disk in drive
 		driveRegs[`DRIVE_REG_DIRTN] // step direction
@@ -924,7 +942,7 @@ module floppy
 			// and cep never coincide, so this cannot race the pacing above.
 			// CSTIN as well as insertDisk: CSTIN is set by an OS eject and is
 			// NOT cleared by a remount, so it is the guest's view of "no disk".
-			if (writeReq && _enable == 1'b0 && !writeProtect && !writeBusyReg &&
+			if (writeReq && _enable == 1'b0 && !writeLocked && !writeBusyReg &&
 			    !driveRegs[`DRIVE_REG_CSTIN] && insertDisk) begin
 				pendingWriteByte <= writeData;
 				writeBusyReg     <= 1'b1;
@@ -1014,7 +1032,7 @@ module floppy
 		.clk           ( clk ),
 		.rst           ( !_reset || writePathReset ),
 
-		.ready         ( mfm_wr_stb ),
+		.ready         ( mfm_wr_stb && !writeLocked ),
 		.idata         ( mfm_wr_byte ),
 		.imark         ( mfm_wr_mark ),
 
@@ -1068,6 +1086,7 @@ module floppy
 	// correction above the write path: a forward reference to a net declared
 	// later in the same module resolves correctly.
 	wire        wrCommitBusy;
+	assign writing = wrBusy || mfm_wr_stb || wrCommitBusy;
 
 	// ── Commit a verified sector to the SDRAM image ──────────────
 	// Volatile ONLY: this reaches SDRAM, never the SD card. The guest's own
@@ -1128,7 +1147,7 @@ module floppy
 		// by Warning 10230 and by this block's own rule, one line above.
 		//  8 + 7 + 5 + 1+1+1+1 + 1 + 7 = 32
 		wr_anchor0 <= {wr_sec_cnt, wr_rej_cnt[6:0], wrSecNum,
-		               writeBusyReg, writeUnderrunReg, writeProtect, insertDisk,
+		               writeBusyReg, writeUnderrunReg, writeLocked, insertDisk,
 		               driveSide, driveTrack[6:0]};
 		//  2 + 1+1+1+1 + 4 + 22 = 32
 		wr_anchor1 <= {2'b0, wrSecValid, wrSecAmark, wrSecFmtMark, wrSecFmtDs,
@@ -1143,6 +1162,7 @@ module floppy
 		// register identically -- WRTPRT reads locked because
 		// writeProtect is tied high for this instance -- it simply has
 		// no machinery to accept a byte it could never accept anyway.
+		assign writing       = 1'b0;
 		assign writeBusy     = 1'b0;   // -> _iwmBusy reads 1, "buffer empty"
 		assign writeUnderrun = 1'b0;   // -> _writeUnderrun reads 1, "no underrun"
 		assign wrSecValid    = 1'b0;

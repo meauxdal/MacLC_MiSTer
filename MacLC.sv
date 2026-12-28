@@ -97,7 +97,9 @@ module emu
 `else
 		"S6,DSKIM*DC*MO*PO ,3.5 Floppy;",
 `endif
-		"O3,Floppy Write Protect,Off,On;",
+		// Bits 3 (Floppy Write Protect) and 14 (Floppy writes) are retired:
+		// saved settings hold other meanings for them.
+		"O[38],Floppy write,Off,On;",
 		"-;",
 		"SC0,IMGVHDHDA,HDD (SCSI ID 0);",
 		"SC1,IMGVHDHDA,HDD (SCSI ID 1);",
@@ -149,7 +151,6 @@ module emu
 
 		"P4,Advanced;",
 		"P4-;",
-		// Bit 14 retired (old Floppy writes): bump version if reusing
 		"P4F0,ROM,Load ROM;",
 		"P4-;",
 		"P4SC2,NVR,PRAM image;",
@@ -262,17 +263,17 @@ module emu
 	// n_reset is held. Aspect ratio and scale (bits 7-8, 12-13) stay live on
 	// status, since they only steer the scaler, so they are not in the mask.
 	reg [31:0] cfg = 0;
-	always @(posedge clk_sys) if (~n_reset) cfg <= status;
+	always @(posedge clk_sys) if (~n_reset) cfg <= status[31:0];
 	// Settings that wait for reset; excludes unused bits and momentary actions.
 	localparam [31:0] CFG_MASK = 32'hFFCC0410;
 	wire iie_two_drives = cfg[25];
-	// OSD Floppy Write Protect, a write-protect tab for the Mac floppy and the
-	// IIe drives. Folded into each drive's read-only flag, which it latches at
-	// its own mount, so it needs no reset and stays out of CFG_MASK.
-	wire floppy_lock = status[3];
+	// OSD Floppy write, for the Mac floppies and the IIe drives. It acts at
+	// once, except that a drive finishes what it is writing, so it needs no
+	// reset and stays out of CFG_MASK.
+	wire floppy_write = status[38];
 	// A PRAM image mounted from the OSD while the guest runs also waits for
 	// reset (see pram_mount_deferred in the PRAM block).
-	wire osd_pending = |((status ^ cfg) & CFG_MASK) | pram_mount_deferred;
+	wire osd_pending = |((status[31:0] ^ cfg) & CFG_MASK) | pram_mount_deferred;
 
 	///////////////////////////////////////////////////
 
@@ -305,7 +306,7 @@ module emu
 	// Never put a device there.
 
 	// the status register is controlled by the on screen display (OSD)
-	wire [31:0] status;
+	wire [63:0] status;
 	wire  [1:0] buttons;
 
 	// hps_io block-device buses (all VDNUM devices)
@@ -2832,7 +2833,7 @@ module emu
 				(
 					.clk(clk_sys), .reset(!pll_locked_s),
 					.img_mounted(img_mounted[SLOT]), .img_size(img_size),
-					.img_readonly(img_readonly | floppy_lock),
+					.img_readonly(img_readonly), .write_enable(floppy_write),
 					.sd_lba(sd_lba[SLOT]), .sd_rd(sd_rd[SLOT]), .sd_wr(sd_wr[SLOT]),
 					.sd_ack(sd_ack[SLOT]), .sd_buff_addr(sd_buff_addr),
 					.sd_buff_dout(sd_buff_dout), .sd_buff_wr(sd_buff_wr),
@@ -3180,11 +3181,20 @@ module emu
     assign iie_motor = {iie_drive_active && iie_iwm_control[5] && iie_two_drives,
                         iie_drive_active && !iie_iwm_control[5]};
     assign iie_activity = sd_rd[VD_IIE_DRIVE2:VD_IIE_DRIVE1] | sd_wr[VD_IIE_DRIVE2:VD_IIE_DRIVE1];
+    // Floppy write for these drives: a change waits for half a second out of
+    // write mode, as in floppy.v. A track already written is still saved.
+    reg         iie_write_on = 1'b0;
+    reg  [23:0] iie_write_quiet = 24'd0;
+    always @(posedge clk_sys) begin
+        if (iie_drive_active && iie_iwm_control[7]) iie_write_quiet <= 24'd0;
+        else if (!(&iie_write_quiet)) iie_write_quiet <= iie_write_quiet + 24'd1;
+        else iie_write_on <= floppy_write;
+    end
     card_iwm_backend #(.SWITCHABLE_DRIVE2(1'b1)) iie_drive (
         .drive2_connected(iie_two_drives),
         .clk(clk_sys), .cold_reset(!pll_locked_s),
         .control(iie_iwm_control), .drive(iie_iwm_drive),
-        .write_protect(1'b0), .active(iie_drive_active), .debug(iie_drive_debug), .scan_debug(iie_scan_debug),
+        .write_protect(!iie_write_on), .active(iie_drive_active), .debug(iie_drive_debug), .scan_debug(iie_scan_debug),
         .sd_lba({sd_lba[VD_IIE_DRIVE2], sd_lba[VD_IIE_DRIVE1]}),
         .sd_rd({sd_rd[VD_IIE_DRIVE2], sd_rd[VD_IIE_DRIVE1]}),
         .sd_wr({sd_wr[VD_IIE_DRIVE2], sd_wr[VD_IIE_DRIVE1]}),
@@ -3194,7 +3204,7 @@ module emu
         .sd_buff_din({sd_buff_din[VD_IIE_DRIVE2], sd_buff_din[VD_IIE_DRIVE1]}),
         .sd_buff_wr(sd_buff_wr),
         .img_mounted({img_mounted[VD_IIE_DRIVE2], img_mounted[VD_IIE_DRIVE1]}),
-        .img_readonly(img_readonly | floppy_lock), .img_size(img_size)
+        .img_readonly(img_readonly), .img_size(img_size)
     );
 	sdram sdram
 	(

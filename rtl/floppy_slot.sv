@@ -17,6 +17,7 @@ module floppy_slot
 	input             img_mounted,
 	input      [63:0] img_size,
 	input             img_readonly,
+	input             write_enable,  // the OSD's Floppy write, live
 	output     [31:0] sd_lba,
 	output            sd_rd,
 	output            sd_wr,
@@ -54,7 +55,7 @@ module floppy_slot
 	output            write_protect
 );
 
-	wire        loading, done, dc42, moof, moof_hd;
+	wire        loading, done, dc42, moof, moof_hd, readonly;
 	wire [63:0] size;            // payload, DC42 header removed
 	wire  [7:0] dc42_fmt;        // 0=400K 1=800K 2=720K 3=1440K
 	wire [31:0] ldr_lba, sdw_lba;
@@ -71,13 +72,14 @@ module floppy_slot
 		.base_addr(BASE_WORD),
 		.wr_addr(ldr_addr), .wr_data(ldr_data), .wr_req(ldr_req), .wr_ack(ldr_ack),
 		.loading(loading), .done(done), .size(size),
-		.readonly(write_protect), .raw_img(),
+		.readonly(readonly), .raw_img(),
 		.is_dc42(dc42), .has_tags(tags), .is_moof(moof), .moof_hd(moof_hd),
 		.media_ds(media_ds),
 		.hdr_addr(hdr_addr), .hdr_data(hdr_data), .dc42_fmt(dc42_fmt)
 	);
 
 	assign moof_bytes = moof ? size[22:0] : 23'd0;
+	assign write_protect = readonly || !write_enable;
 
 	// The guest's eject triggers the DC42 checksum rewrite. It is the last
 	// chance: an OSD unmount has already taken the file away.
@@ -88,12 +90,14 @@ module floppy_slot
 	// DC42). Main clips a write to the file's end, so the tail is writable.
 	wire [63:0] file_bytes = size + (dc42 ? 64'd84 : 64'd0);
 
-	// ~write_protect is the single gate on a sector reaching the card.
+	// The drive refuses what write_protect forbids. This looks at the image's
+	// own flag only, so a sector written just before Floppy write goes Off
+	// still reaches the card.
 	floppy_sd_writer writer
 	(
 		.clk(clk), .reset(reset), .img_mounted(img_mounted),
 		.commit_done(commit_done), .commit_addr(commit_addr),
-		.write_ok(~write_protect), .loader_busy(loading), .dc42(dc42),
+		.write_ok(~readonly), .loader_busy(loading), .dc42(dc42),
 		.flush_req(eject && !eject_d),
 		.file_blocks(file_bytes[21:9]), .file_tail(|file_bytes[8:0]),
 		.img_base(BASE_WORD), .hdr_addr(hdr_addr), .hdr_data(hdr_data),
