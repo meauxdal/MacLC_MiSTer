@@ -99,7 +99,7 @@ module floppy_slot
 		.commit_done(commit_done), .commit_addr(commit_addr),
 		.write_ok(~readonly), .loader_busy(loading), .dc42(dc42),
 		.flush_req(eject && !eject_d),
-		.file_blocks(file_bytes[21:9]), .file_tail(|file_bytes[8:0]),
+		.file_blocks(file_bytes[22:9]), .file_tail(|file_bytes[8:0]),
 		.img_base(BASE_WORD), .hdr_addr(hdr_addr), .hdr_data(hdr_data),
 		.mem_req(mem_req), .mem_addr(mem_addr), .mem_ack(mem_ack), .mem_dout(mem_dout),
 		.sd_lba(sdw_lba), .sd_wr(sdw_wr), .sd_ack(sd_ack),

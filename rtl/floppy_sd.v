@@ -113,13 +113,14 @@ module floppy_loader #(parameter [63:0] REGION_WORDS = 64'h100000)
 		.valid(dc42), .has_tags(dc42_tags), .disk_format(dc42_fmt), .data_bytes()
 	);
 
-	wire moof_sig, moof_valid, moof_ds, moof_hd_header;
+	wire moof_sig, moof_valid, moof_ds, moof_hd_header, moof_locked;
 	wire header_wr = state == S_RD && sd_lba == 0 && sd_ack && sd_buff_wr;
 	moof_header moof_info (
 		.clk(clk_sys), .clear(reset || (header_wr && sd_buff_addr == 0)),
-		.write_word(header_wr && sd_buff_addr < 13'd11),
+		.write_word(header_wr && sd_buff_addr < 13'd12),
 		.word_addr(sd_buff_addr[7:0]), .word_data(sd_buff_dout), .file_size(img_size_l),
-		.signature(moof_sig), .valid(moof_valid), .double_sided(moof_ds), .hd_mfm(moof_hd_header)
+		.signature(moof_sig), .valid(moof_valid), .double_sided(moof_ds), .hd_mfm(moof_hd_header),
+		.locked(moof_locked)
 	);
 
 	// medium sidedness sniff: 400K and 800K are the same medium, nothing on
@@ -326,7 +327,7 @@ module floppy_loader #(parameter [63:0] REGION_WORDS = 64'h100000)
 				// is the file minus its header. raw_img gates stage-1 writes.
 				size    <= moof_sig && !moof_valid ? 64'd0 : (dc42 ? img_size_l - 64'd84 : img_size_l);   // 42 words
 				raw_img <= !dc42 && !moof_sig;
-				if (dc42_tags || moof_valid) readonly <= 1'b1;
+				if (dc42_tags || (moof_valid && moof_locked)) readonly <= 1'b1;
 				is_dc42 <= dc42;
 				has_tags <= dc42_tags;
 				is_moof <= moof_valid;
@@ -519,7 +520,7 @@ module floppy_sd_writer #(
 	input             loader_busy,   // floppy_loader owns the slot and SDRAM region
 	input             dc42,          // DiskCopy 4.2 container (84-byte header)
 	input             flush_req,     // 1-clk pulse: the guest ejected
-	input      [12:0] file_blocks,   // COMPLETE 512-byte blocks in the FILE
+	input      [13:0] file_blocks,   // COMPLETE 512-byte blocks in the FILE
 	input             file_tail,     // ...and the file has a PARTIAL block after
 	                                 // them (a DC42's 84-byte header makes
 	                                 // every DC42 file end mid-block). That
@@ -621,9 +622,9 @@ module floppy_sd_writer #(
 	// Both blocks a DC42 sector touches must be writable or the sector lands
 	// half-written. The limit includes a partial tail block; 14 bits so
 	// q_head + 1 cannot wrap at the top of the range.
-	wire [13:0] blk_limit = {1'b0, file_blocks} + {13'd0, file_tail};
+	wire [13:0] blk_limit = file_blocks + {13'd0, file_tail};
 	wire [13:0] blk_last  = dc42 ? ({1'b0, q_head} + 14'd1) : {1'b0, q_head};
-	wire        head_ok  = (file_blocks != 13'd0) && (blk_last < blk_limit);
+	wire        head_ok  = (file_blocks != 14'd0) && (blk_last < blk_limit);
 	// Word w of block blk_now: header word (DC42 block 0, w < 42) or payload
 	// word. DC42 shifts the payload down by the 42 header words.
 	wire        hdr_src  = dc42 && (blk_now == 13'd0) && (w < 9'd42);
