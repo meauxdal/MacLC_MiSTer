@@ -102,25 +102,25 @@ module emu
 `endif
 `ifdef MACLC_FLOPPY2
 		// Slot 10 needs an updated Main: an older one reads S10 as slot 1
-		"S6,DSKIM*DC*MO*PO ,3.5 Floppy 1;",
-		"S10,DSKIM*DC*MO*PO ,3.5 Floppy 2;",
+		"S6,DSKIM*DC*MO*PO ,3.5\" 1;",
+		"S10,DSKIM*DC*MO*PO ,3.5\" 2;",
 `else
-		"S6,DSKIM*DC*MO*PO ,3.5 Floppy;",
+		"S6,DSKIM*DC*MO*PO ,3.5\";",
 `endif
 		// Bits 3 (Floppy Write Protect) and 14 (Floppy writes) are retired:
 		// saved settings hold other meanings for them.
 		"O[38],Floppy write,Off,On;",
 		"-;",
-		"SC0,IMGVHDHDA,HDD (SCSI ID 0);",
-		"SC1,IMGVHDHDA,HDD (SCSI ID 1);",
+		"SC0,IMGVHDHDA,HDD 0;",
+		"SC1,IMGVHDHDA,HDD 1;",
 `ifndef MACLC_NO_CDROM
 		"-;",
-		"SC4,ISOTO*CUEBINCHD,CD-ROM (SCSI ID 3);",
+		"SC4,ISOTO*CUEBINCHD,CD;",
 `endif
 		// IIe card 5.25 drives are slots 8 and 9 (needs updated Main)
 		"-;",
-		"S8,WOZDSKDO PO NIB2MG,IIe 5.25 Drive 1;",
-		"H4S9,WOZDSKDO PO NIB2MG,IIe 5.25 Drive 2;",
+		"S8,WOZDSKDO PO NIB2MG,5.25\" 1;",
+		"H4S9,WOZDSKDO PO NIB2MG,5.25\" 2;",
 		"-;",
 `ifdef MACLCII
 		"O4,Memory,4 MB,10 MB;",
@@ -172,7 +172,7 @@ module emu
 		"P4-;",
 		"P4F0,ROM,Load ROM;",
 		"P4-;",
-		"P4SC2,NVR,PRAM image;",
+		"P4SC2,NVR,PRAM;",
 		"P4R6,Clear PRAM and reset;",
 		"P4R5,Interrupt (NMI);",
 `ifndef MACLC_NO_CDROM

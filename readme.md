@@ -59,10 +59,10 @@ Main (file transfer, PRAM, CD swapping), and the guest never sees them:
 
 | OSD slot | SCSI ID | Purpose |
 |---|---|---|
-| `SCSI disk (ID 0)` | **0** | Primary hard disk (boot device) |
-| `SCSI disk (ID 1)` | **1** | Secondary hard disk |
-| `CD-ROM (ID 3)` | **3** | CD-ROM drive |
-| `Advanced > NVR` | — | PRAM/NVRAM save image (host channel) |
+| `HDD 0` | **0** | Primary hard disk (boot device) |
+| `HDD 1` | **1** | Secondary hard disk |
+| `CD` | **3** | CD-ROM drive |
+| `Advanced > PRAM` | — | PRAM/NVRAM save image (host channel) |
 | *(no OSD entry)* | — | BlueSCSI Toolbox shared folder (host channel) |
 | *(no OSD entry)* | — | BlueSCSI Toolbox CD changer control (host channel) |
 
@@ -75,8 +75,8 @@ CD changer commands by the **ID 3** target — clients find them by INQUIRY, not
 
 The on-screen display exposes two SCSI slots:
 
-- **SCSI disk (ID 0)** — primary drive, the usual boot device
-- **SCSI disk (ID 1)** — secondary drive
+- **HDD 0** — primary drive, the usual boot device
+- **HDD 1** — secondary drive
 
 > **The disk IDs are 0 and 1** (they were 6 and 5 in earlier builds). The boot SCSI ID is stored in PRAM, so an existing install blessed for ID 6 will not boot until you run **Advanced > Clear PRAM and reset** — or re-bless the volume for its new ID.
 
@@ -94,7 +94,7 @@ active on the bus is the normal, tested configuration.
 
 The core emulates an Apple-compatible CD-ROM drive on **SCSI ID 3**:
 
-- **CD-ROM (ID 3)** — mounts a disc image (the disc auto-remounts at core start)
+- **CD** — mounts a disc image (the disc auto-remounts at core start)
 - **Advanced > CD-ROM drive** (Enabled/Disabled) — removes the drive from the SCSI bus entirely when disabled
 
 **The guest System must have a CD driver installed** — the stock Apple *CD-ROM* extension
@@ -125,7 +125,7 @@ commands and MiSTer's Main serves a folder on the SD card as shared storage.
 
 1. Put files in `games/MacLC/shared` on the SD card (or set `SHARED_FOLDER=` in
    `MiSTer.ini` to point elsewhere).
-2. Install the client, once: copy [`releases/BlueSCSI Toolkit for MiSTer.dsk`](releases/) to your `MACLC` folder, boot the Mac, and mount the image with **3.5 Floppy 1**. When it appears on the desktop, copy its contents to a folder on your boot volume, then eject it; you won't need it again. (The disk is not bootable, so don't mount it before the Mac has started.)
+2. Install the client, once: copy [`releases/BlueSCSI Toolkit for MiSTer.dsk`](releases/) to your `MACLC` folder, boot the Mac, and mount the image with **3.5" 1** on the LC or **3.5"** on the LC II. When it appears on the desktop, copy its contents to a folder on your boot volume, then eject it; you won't need it again. (The disk is not bootable, so don't mount it before the Mac has started.)
 3. Run **BlueSCSI SD Transfer** from that folder. It lists the shared folder: **Download** copies a file to the Mac, and **File → Upload File** copies one back to the SD card.
 
 Both directions are verified and perform at roughly 120 KB/s down and 170 KB/s up.
@@ -149,7 +149,7 @@ File transfer, CUE/BIN and CHD CD images, CD swapping and Ethernet need support 
 
 ## Floppy disk support
 
-**Floppy reading and writing work** — 800 KB GCR and 1.44 MB MFM. Mount images through the OSD's **3.5 Floppy** slots.
+**Floppy reading and writing work** — 800 KB GCR and 1.44 MB MFM. Use the **3.5"** slots for Mac disks and **5.25" 1** or **5.25" 2** for Apple IIe Card disks.
 
 **MOOF** (`.moof`): bitstream images up to 4 MiB: 400 KB and 800 KB GCR and 1.44 MB HD MFM. They can be written to, which many copy-protected disks need, and the changes are saved to the file. Tracks stored only as flux read as blank and cannot be written.
 
@@ -186,7 +186,7 @@ The natural flow is the real-Mac one:
   copes, but may complain — real Macs never experience this (their drives only eject
   under software control), so prefer the eject-first flow.
 
-The LC could be ordered with a second internal SuperDrive in place of its hard disk, so the core has both: **3.5 Floppy 1** and **3.5 Floppy 2**. Both read and write every supported format, and the SCSI hard disks stay available. The Apple IIe Card sees both as SmartPort drives. Floppy 2 needs a Main_MiSTer that knows slot 10; with an older one, picking a disk for it replaces the image on SCSI ID 0. The LC II had one floppy connector, so its build has one drive.
+The LC could be ordered with a second internal SuperDrive in place of its hard disk, so the core has both: **3.5" 1** and **3.5" 2**. Both read and write every supported format, and the SCSI hard disks stay available. The Apple IIe Card sees both as SmartPort drives. The second drive needs a Main_MiSTer that knows slot 10; with an older one, picking a disk for it replaces the image on SCSI ID 0. The LC II had one floppy connector, so its build has one drive.
 
 ### Booting from a floppy
 
@@ -202,7 +202,7 @@ the real-time clock — is backed by a persistent NVRAM image:
 
 - **Save:** PRAM is written back when you open the OSD.
 - **Load:** the PRAM image is loaded automatically when the core starts.
-- **Switch:** select a different image with **Advanced > PRAM image**. The OSD shows **Changes pending** until **Apply and reset** restarts the Mac with the new PRAM. Ejecting the image cancels the pending selection.
+- **Switch:** select a different image with **Advanced > PRAM**. The OSD shows **Changes pending** until **Apply and reset** restarts the Mac with the new PRAM. Ejecting the image cancels the pending selection.
 - **Clear:** **Advanced > Clear PRAM and reset** clears PRAM and the selected image, then resets the machine.
 
 A default PRAM image is included as `releases/MacLC.nvr`.
