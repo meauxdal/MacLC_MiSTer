@@ -188,6 +188,7 @@ module floppy
 	input      [7:0] mfm_wr_byte,
 	input            mfm_wr_mark,
 	input            mfm_wr_stb,   // 1 clk per written byte
+	input            mfm_wr_active, // LEVEL: the engine is writing to this drive
 	// The anchor swim.v recovered from the staging-ring entry the CPU last
 	// POPPED - i.e. the sector of the ID field the driver itself read before
 	// deciding to write here. Never the live head position.
@@ -272,6 +273,7 @@ module floppy
 	reg         writeLocked = 1'b1;
 	reg  [23:0] writeQuiet = 24'd0;
 	wire        writing;
+	wire        moofWriting;
 	always @(posedge clk) begin
 		if (!insertDisk || !_reset)      writeLocked <= writeProtect;
 		else if (writeQuiet == WR_QUIET) writeLocked <= writeProtect;
@@ -632,6 +634,18 @@ module floppy
 	wire [21:0] moofAddr;
 	wire [7:0] moofData;
 	wire moofReady, moofIndex, moofMark, moofCrcZero;
+	// A MOOF disk is written cell by cell in the player, never by sector: the
+	// decoders and the committer below stay out of it. dataRegWrite is held
+	// over several cen ticks, so take its first one.
+	wire        moofGcr = diskMoof && !mfm_disk;
+	wire        moofGcrFull, moofGcrUnderrun;
+	wire [21:0] moofSdAddr, moofCommitAddr;
+	wire [15:0] moofSdData;
+	wire        moofSdReq, moofCommitDone;
+	reg         writeReqSeen;
+	always @(posedge clk) if (cen) writeReqSeen <= writeReq;
+	wire        moofGcrStb = cen && writeReq && !writeReqSeen && moofGcr &&
+	                         _enable == 1'b0 && !writeLocked && WRITE_SUPPORT != 0;
 	floppy_moof moof_player (
 		.clk(clk), .cep(cep),
 		.active(_reset && diskMoof && insertDisk && !driveRegs[`DRIVE_REG_CSTIN]),
@@ -639,7 +653,17 @@ module floppy
 		.image_bytes(moofBytes), .hd_mfm(mfm_disk), .addr(moofAddr), .slot_busy(dskReadAck || dskReadAckD),
 		.rd_ack(dskReadAckD), .rd_data(dskReadData),
 		.data(moofData), .valid(moofReady),
-		.index(moofIndex), .mark(moofMark), .crc_zero(moofCrcZero)
+		.index(moofIndex), .mark(moofMark), .crc_zero(moofCrcZero),
+		.unlocked(!writeLocked && WRITE_SUPPORT != 0),
+		.gcr_wr(moofGcr && writeMode && _enable == 1'b0 && !writeLocked && WRITE_SUPPORT != 0),
+		.gcr_stb(moofGcrStb), .gcr_byte(writeData),
+		.gcr_full(moofGcrFull), .gcr_underrun(moofGcrUnderrun),
+		.mfm_wr(mfm_wr_active && mfm_disk), .mfm_stb(mfm_wr_stb),
+		.mfm_wdata(mfm_wr_byte), .mfm_wmark(mfm_wr_mark),
+		.wr_addr(moofSdAddr), .wr_data(moofSdData), .wr_req(moofSdReq),
+		.wr_ack(wrSdAck && diskMoof),
+		.commit_done(moofCommitDone), .commit_addr(moofCommitAddr),
+		.busy(moofWriting)
 	);
 	assign dskReadAddr = diskMoof ? moofAddr : (mfm_disk ? mfmReadAddr : gcrReadAddr);
 
@@ -883,8 +907,8 @@ module floppy
 	reg        writeUnderrunReg;
 	reg        decReady;
 
-	assign writeBusy     = writeBusyReg;
-	assign writeUnderrun = writeUnderrunReg;
+	assign writeBusy     = moofGcr ? moofGcrFull     : writeBusyReg;
+	assign writeUnderrun = moofGcr ? moofGcrUnderrun : writeUnderrunReg;
 
 	// Any disk change resets the write path, so a half-decoded field cannot
 	// complete using the NEXT image's bytes and commit itself to the wrong
@@ -942,7 +966,7 @@ module floppy
 			// and cep never coincide, so this cannot race the pacing above.
 			// CSTIN as well as insertDisk: CSTIN is set by an OS eject and is
 			// NOT cleared by a remount, so it is the guest's view of "no disk".
-			if (writeReq && _enable == 1'b0 && !writeLocked && !writeBusyReg &&
+			if (writeReq && _enable == 1'b0 && !writeLocked && !writeBusyReg && !moofGcr &&
 			    !driveRegs[`DRIVE_REG_CSTIN] && insertDisk) begin
 				pendingWriteByte <= writeData;
 				writeBusyReg     <= 1'b1;
@@ -1032,7 +1056,7 @@ module floppy
 		.clk           ( clk ),
 		.rst           ( !_reset || writePathReset ),
 
-		.ready         ( mfm_wr_stb && !writeLocked ),
+		.ready         ( mfm_wr_stb && !writeLocked && !diskMoof ),
 		.idata         ( mfm_wr_byte ),
 		.imark         ( mfm_wr_mark ),
 
@@ -1060,7 +1084,7 @@ module floppy
 	floppy_track_decoder dec
 	(
 		.clk          ( clk ),
-		.ready        ( decReady ),
+		.ready        ( decReady && !diskMoof ),
 		.rst          ( !_reset || writePathReset ),
 
 		.side         ( driveSide ),
@@ -1086,7 +1110,17 @@ module floppy
 	// correction above the write path: a forward reference to a net declared
 	// later in the same module resolves correctly.
 	wire        wrCommitBusy;
-	assign writing = wrBusy || mfm_wr_stb || wrCommitBusy;
+	assign writing = wrBusy || mfm_wr_stb || wrCommitBusy || moofWriting;
+
+	// SDRAM and the card take their writes from one or the other.
+	wire [21:0] secSdAddr, secCommitAddr;
+	wire [15:0] secSdData;
+	wire        secSdReq, secCommitDone;
+	assign wrSdAddr     = diskMoof ? moofSdAddr     : secSdAddr;
+	assign wrSdData     = diskMoof ? moofSdData     : secSdData;
+	assign wrSdReq      = diskMoof ? moofSdReq      : secSdReq;
+	assign wrCommitDone = diskMoof ? moofCommitDone : secCommitDone;
+	assign wrCommitAddr = diskMoof ? moofCommitAddr : secCommitAddr;
 
 	// ── Commit a verified sector to the SDRAM image ──────────────
 	// Volatile ONLY: this reaches SDRAM, never the SD card. The guest's own
@@ -1103,14 +1137,14 @@ module floppy
 		.buf_addr       ( wrBufAddr ),
 		.buf_data       ( wrBufData ),
 
-		.wr_addr        ( wrSdAddr ),
-		.wr_data        ( wrSdData ),
-		.wr_req         ( wrSdReq ),
-		.wr_ack         ( wrSdAck ),
+		.wr_addr        ( secSdAddr ),
+		.wr_data        ( secSdData ),
+		.wr_req         ( secSdReq ),
+		.wr_ack         ( wrSdAck && !diskMoof ),
 
 		.busy           ( wrCommitBusy ),
-		.done           ( wrCommitDone ),
-		.committed_addr ( wrCommitAddr ),
+		.done           ( secCommitDone ),
+		.committed_addr ( secCommitAddr ),
 
 		.sd_buf_addr    ( wrSdBufAddr ),
 		.sd_buf_data    ( wrSdBufData ),

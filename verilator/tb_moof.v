@@ -46,6 +46,8 @@ floppy_moof player (
     .clk(clk), .cep(1'b1), .active(active), .spinning(spinning),
     .track(track), .side(side), .image_bytes(image_bytes), .hd_mfm(1'b0), .addr(addr),
     .slot_busy(slot_busy), .rd_ack(rd_ack), .rd_data(image_byte(slot_addr)),
+    .unlocked(1'b0), .gcr_wr(1'b0), .gcr_stb(1'b0), .gcr_byte(8'd0),
+    .mfm_wr(1'b0), .mfm_stb(1'b0), .mfm_wdata(8'd0), .mfm_wmark(1'b0), .wr_ack(1'b0),
     .data(data), .valid(valid)
 );
 
@@ -194,6 +196,8 @@ floppy_moof player (
     .clk(clk),.cep(1'b1),.active(active),.spinning(1'b1),
     .track(7'd0),.side(1'b0),.image_bytes(BASE+23'd20),.hd_mfm(1'b1),
     .addr(addr),.slot_busy(slot==1 || slot==2),.rd_ack(slot==2),.rd_data(rd_data),
+    .unlocked(1'b0), .gcr_wr(1'b0), .gcr_stb(1'b0), .gcr_byte(8'd0),
+    .mfm_wr(1'b0), .mfm_stb(1'b0), .mfm_wdata(8'd0), .mfm_wmark(1'b0), .wr_ack(1'b0),
     .data(data),.valid(valid),.mark(mark),.crc_zero(crc_zero),.index(index)
 );
 integer previous;

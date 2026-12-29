@@ -382,6 +382,7 @@ module swim
 		.mfm_wr_mark(mfm_wr_mark),
 		// only this drive's own write engine may reach it
 		.mfm_wr_stb(mfm_wr_stb && !ism_devsel_ext),
+		.mfm_wr_active(ism_write_active && ism_devsel_int && !ism_devsel_ext),
 		.mfm_wr_anchor(ism_anchor_sector),
 		.mfm_wr_anchor_ok(ism_anchor_ok),
 		.mfm_mark(mfm_mark_int),
@@ -465,6 +466,7 @@ module swim
 		.mfm_wr_byte(mfm_wr_byte),
 		.mfm_wr_mark(mfm_wr_mark),
 		.mfm_wr_stb(mfm_wr_stb && ism_devsel_ext),
+		.mfm_wr_active(ism_write_active && ism_devsel_ext),
 		.mfm_wr_anchor(ism_anchor_sector),
 		.mfm_wr_anchor_ok(ism_anchor_ok),
 		.mfm_mark(mfm_mark_ext),

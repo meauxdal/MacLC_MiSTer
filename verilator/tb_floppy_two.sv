@@ -22,6 +22,11 @@
  *   driver saves a file (find its ID field, then write the data field), then
  *   read sectors back from both. Then the option Off, and a read-only disk:
  *   neither SDRAM nor the file may change.
+ *   +moof: 800K MOOF disks, and +moofhd: 1.44 MB ones. Write a sector the
+ *   way the driver does and look for exactly those cells, unbroken, in the
+ *   file's bitstream, with every other bit of the file as it was. Then read
+ *   it back. Covers a write across the end of a track, a blank track, the
+ *   option Off, a disk captured locked, and a file of exactly 4 MiB.
  *
  * Build + run (Verilator 5.x, from verilator/, in WSL):
  *   verilator --binary -j 0 -O3 -Wno-fatal -Wno-lint -Wno-MULTIDRIVEN \
@@ -51,8 +56,8 @@ integer seed = 32'h51a7e5;
 integer i;
 
 integer FBYTES = 819200, FWORDS = 409600;
-reg [15:0] fm   [0:1][0:737279];     // the files, hps_io order {odd,even}
-reg  [7:0] gold [0:1][0:1474559];     // what they should hold
+reg [15:0] fm   [0:1][0:2097151];     // the files, hps_io order {odd,even}
+reg  [7:0] gold [0:1][0:4194303];     // what they should hold
 function [23:0] base_of(input integer d); base_of = d ? 24'h800000 : 24'h600000; endfunction
 
 // ------------------------------------------------------------ the two slots
@@ -660,7 +665,7 @@ task wait_idle;
 	integer g, quiet;
 begin
 	g = 0; quiet = 0;
-	while (quiet < 3000 && g < 60000000) begin
+	while (quiet < 3000 && g < 300000000) begin
 		@(posedge clk); g = g + 1;
 		if (hps_busy || |{ldr_req, wc_req, rd_req, sd_rd, sd_wr, drive[0].slot.loading, drive[1].slot.loading}) quiet = 0;
 		else quiet = quiet + 1;
@@ -704,6 +709,367 @@ begin
 	got = {dut.ext.floppyExt.writeLocked, dut.floppyInt.writeLocked};
 	if (got !== want) begin errors = errors + 1; $display("FAIL [%0s]: locked %b, expected %b", tag, got, want); end
 	else $display("ok   [%0s] locked %b", tag, got);
+end
+endtask
+
+// ------------------------------------------------------------- MOOF disks
+integer bbase, bpos, blen;             // the track being built
+integer tr_block[0:1][0:5], tr_bits[0:1][0:5];
+
+task moof_header(input integer d, input [7:0] kind, input [7:0] ticks, input lock);
+	integer k;
+	reg [63:0] sig;
+	reg [95:0] ids;
+begin
+	for (k = 0; k < FBYTES; k = k + 1) gold[d][k] = 8'h00;
+	sig = 64'h4D4F4F46FF0A0D0A;
+	for (k = 0; k < 8; k = k + 1) gold[d][k] = sig[63-8*k -: 8];
+	for (k = 8; k < 12; k = k + 1) gold[d][k] = 8'h5A;         // CRC32
+	ids = "INFOTMAPTRKS";
+	for (k = 0; k < 4; k = k + 1) begin
+		gold[d][12 + k]  = ids[95-8*k -: 8];
+		gold[d][80 + k]  = ids[63-8*k -: 8];
+		gold[d][248 + k] = ids[31-8*k -: 8];
+	end
+	gold[d][16] = 60; gold[d][84] = 160; gold[d][20] = 1;
+	gold[d][21] = kind; gold[d][22] = lock; gold[d][24] = ticks;
+	for (k = 0; k < 160; k = k + 1) gold[d][88 + k] = 8'hFF;
+end
+endtask
+
+task moof_track(input integer d, input integer k, input integer blk, input integer bits);
+begin
+	tr_block[d][k] = blk; tr_bits[d][k] = bits;
+	gold[d][88 + k] = k;
+	gold[d][256 + 8*k] = blk & 255; gold[d][257 + 8*k] = blk >> 8;
+	gold[d][258 + 8*k] = (bits + 4095) / 4096;
+	gold[d][260 + 8*k] = bits & 255; gold[d][261 + 8*k] = (bits >> 8) & 255;
+	gold[d][262 + 8*k] = bits >> 16;
+	bbase = blk * 512; bpos = 0; blen = bits;
+end
+endtask
+
+task put_bit(input integer d, input b);
+begin
+	gold[d][bbase + (bpos >> 3)][7 - (bpos & 7)] = b;
+	bpos = (bpos + 1 == blen) ? 0 : bpos + 1;
+end
+endtask
+
+task put_byte(input integer d, input [7:0] b);
+	integer k;
+	for (k = 7; k >= 0; k = k - 1) put_bit(d, b[k]);
+endtask
+
+reg mprev;
+task put_mfm(input integer d, input [7:0] b);
+	integer k;
+	for (k = 7; k >= 0; k = k - 1) begin put_bit(d, !(mprev || b[k])); put_bit(d, b[k]); mprev = b[k]; end
+endtask
+task put_a1(input integer d);
+	integer k;
+	reg [15:0] w;
+begin w = 16'h4489; for (k = 15; k >= 0; k = k - 1) put_bit(d, w[k]); mprev = 1; end
+endtask
+function [15:0] crc_step(input [15:0] c, input [7:0] b);
+	integer k;
+begin
+	crc_step = c;
+	for (k = 7; k >= 0; k = k - 1)
+		crc_step = (crc_step << 1) ^ ((crc_step[15] ^ b[k]) ? 16'h1021 : 16'h0000);
+end
+endfunction
+
+// address fields only, on 10-bit sync: a protected disk need not hold a file
+task gcr_track(input integer d, input integer t, input side, input integer blk, input integer bits);
+	integer n, q;
+	reg [7:0] f [0:9];
+begin
+	moof_track(d, t*2 + side, blk, bits);
+	for (q = 0; q < bits; q = q + 1) put_bit(d, (q % 10) < 8);
+	for (n = 0; n < 4; n = n + 1) begin
+		bpos = (n == 3) ? bits - 2000 : 1000 + n * 9000;   // 3 wraps
+		for (q = 0; q < 6; q = q + 1) begin put_byte(d, 8'hFF); put_bit(d, 0); put_bit(d, 0); end
+		f[0] = 8'hD5; f[1] = 8'hAA; f[2] = 8'h96; f[3] = gt[t]; f[4] = gt[n];
+		f[5] = gt[side ? 32 : 0]; f[6] = gt[34]; f[7] = gt[t ^ n ^ (side ? 32 : 0) ^ 34];
+		f[8] = 8'hDE; f[9] = 8'hAA;
+		for (q = 0; q < 10; q = q + 1) put_byte(d, f[q]);
+	end
+end
+endtask
+
+task hd_track(input integer d, input integer t, input side, input integer blk, input integer bits);
+	integer n, q;
+	reg [15:0] c;
+	reg  [7:0] b;
+begin
+	moof_track(d, t*2 + side, blk, bits);
+	mprev = 0;
+	repeat (80) put_mfm(d, 8'h4E);
+	for (n = 1; n <= 18; n = n + 1) begin
+		repeat (12) put_mfm(d, 8'h00);
+		repeat (3) put_a1(d);
+		c = 16'hCDB4;
+		for (q = 0; q < 5; q = q + 1) begin
+			b = q == 0 ? 8'hFE : q == 1 ? t : q == 2 ? side : q == 3 ? n : 8'h02;
+			put_mfm(d, b); c = crc_step(c, b);
+		end
+		put_mfm(d, c[15:8]); put_mfm(d, c[7:0]);
+		repeat (22) put_mfm(d, 8'h4E);
+		repeat (12) put_mfm(d, 8'h00);
+		repeat (3) put_a1(d);
+		c = crc_step(16'hCDB4, 8'hFB); put_mfm(d, 8'hFB);
+		for (q = 0; q < 512; q = q + 1) begin b = q * 7 + n; put_mfm(d, b); c = crc_step(c, b); end
+		put_mfm(d, c[15:8]); put_mfm(d, c[7:0]);
+		repeat (84) put_mfm(d, 8'h4E);
+	end
+	while (bpos != 0) begin put_bit(d, 0); if (bpos != 0) put_bit(d, 1); end
+end
+endtask
+
+task gold_to_file(input integer d);
+	integer k;
+	for (k = 0; k < FWORDS; k = k + 1) fm[d][k] = {gold[d][2*k+1], gold[d][2*k]};
+endtask
+
+// the cells a write should leave, in the order they pass the head
+reg     want [0:20000];
+reg     care [0:20000];
+integer wantn;
+
+// Wait for the card, then: SDRAM and file agree; if a write was due, its cells
+// are in track k once and unbroken; nothing else moved but the CRC. The file
+// then becomes the reference. `slack` cells each side may differ.
+task moof_check(input integer d, input integer k, input landed, input integer slack, input [255:0] tag);
+	integer w, p, q, at, hits, bad, base, bits, away;
+	reg     m;
+begin
+	wait_idle;
+	bad = 0;
+	for (w = 0; w < FWORDS; w = w + 1)
+		if (mem[base_of(d) + w] !== {fm[d][w][7:0], fm[d][w][15:8]}) bad = bad + 1;
+	if (bad) begin errors = errors + 1; $display("FAIL [%0s] disk %0d: %0d words differ between SDRAM and the file", tag, d + 1, bad); end
+	base = tr_block[d][k] * 512; bits = tr_bits[d][k]; hits = 0; at = 0;
+	if (landed) begin
+		for (p = 0; p < bits; p = p + 1) begin
+			m = 1;
+			for (q = 0; m && q < wantn; q = q + 1)
+				if (care[q] && file_bit(d, base, (p + q) % bits) !== want[q]) m = 0;
+			if (m) begin hits = hits + 1; at = p; end
+		end
+		if (hits != 1) begin errors = errors + 1; $display("FAIL [%0s] disk %0d: the written cells are in the track %0d times", tag, d + 1, hits); end
+		for (w = 8; w < 12; w = w + 1) gold[d][w] = 0;
+	end
+	bad = 0;
+	for (w = 0; w < FBYTES; w = w + 1)
+		if (!landed || w < base || w >= base + (bits + 7) / 8)
+			if ((w[0] ? fm[d][w >> 1][15:8] : fm[d][w >> 1][7:0]) !== gold[d][w]) bad = bad + 1;
+	if (landed) for (p = 0; p < bits; p = p + 1) begin
+		away = (p - at + slack + bits) % bits;
+		if (away >= wantn + 2 * slack && file_bit(d, base, p) !== gold[d][base + (p >> 3)][7 - (p & 7)]) bad = bad + 1;
+	end
+	if (bad) begin errors = errors + 1; $display("FAIL [%0s] disk %0d: %0d changes outside the write", tag, d + 1, bad); end
+	else if (!landed || hits == 1) $display("ok   [%0s] disk %0d%s", tag, d + 1, (landed && at + wantn > bits) ? ", across the end of the track" : "");
+	for (w = 0; w < FBYTES; w = w + 1) gold[d][w] = w[0] ? fm[d][w >> 1][15:8] : fm[d][w >> 1][7:0];
+end
+endtask
+function file_bit(input integer d, input integer base, input integer p);
+	integer a;
+begin
+	a = base + (p >> 3);
+	file_bit = fm[d][a >> 1][(a[0] ? 8 : 0) + 7 - (p & 7)];
+end
+endfunction
+
+task iwm_get(output [7:0] b);
+	integer g;
+begin
+	g = 0; b = 0;
+	while (!b[7] && g < 400) begin swim_rd(4'd12, b); g = g + 1; end
+	if (!b[7]) begin $display("FAIL: drive %0d has no bytes\nRESULT: FAIL", drv + 1); $finish; end
+end
+endtask
+
+task gcr_find(input integer t, input side, input integer n);
+	reg [39:0] last;
+	reg  [7:0] b;
+	integer    g;
+begin
+	seek(t, 0);
+	drive_wr(1'b1, 1'b0, 1'b0);            // motor on
+	park_head(side);
+	last = 0; g = 0;
+	while (last !== {24'hD5AA96, gt[t], gt[n]} && g < 25000) begin iwm_get(b); last = {last[31:0], b}; g = g + 1; end
+	if (g >= 25000) begin errors = errors + 1; $display("FAIL: track %0d side %0d sector %0d not found", t, side, n); end
+	repeat (5) iwm_get(b);                 // to the end of the field
+end
+endtask
+
+// `early`: the write is entered with its first byte, as the ROM does it
+task moof_put(input integer n, input early);
+	integer q, g;
+begin
+	for (q = 0; q < 512; q = q + 1) pay[q] = $random(seed);
+	build_field(n);
+	// The driver's sync: ones and zeros staggered so that any reader falls
+	// into step. build_field's plain FFs only suit a byte-wide drive.
+	for (q = encn - 1; q >= 0; q = q - 1) encb[q + 16] = encb[q];
+	for (q = 0; q < 16; q = q + 1) case (q % 5)
+		0: encb[q] = 8'hFF; 1: encb[q] = 8'h3F; 2: encb[q] = 8'hCF; 3: encb[q] = 8'hF3; 4: encb[q] = 8'hFC;
+	endcase
+	encn = encn + 16;
+	if (early) begin swim_rd(4'd13, hs); swim_wr(4'd15, encb[0]); end
+	else       begin swim_wr(4'd15, 8'h00); iwm_put(encb[0]); end
+	for (q = 1; q < encn; q = q + 1) iwm_put(encb[q]);
+	g = 0;
+	hs = 8'h40;
+	while (hs[6] && g < 4000) begin swim_rd(4'd12, hs); g = g + 1; end
+	if (g >= 4000) begin errors = errors + 1; $display("FAIL: the end of the write is not reported"); end
+	swim_wr(4'd14, 8'h00);
+	wantn = 8 * encn;
+	for (q = 0; q < wantn; q = q + 1) begin want[q] = encb[q >> 3][7 - (q & 7)]; care[q] = 1; end
+end
+endtask
+
+task moof_read(input integer t, input side, input integer n);
+	integer q, bad;
+	reg [23:0] last;
+	reg  [7:0] b;
+begin
+	gcr_find(t, side, n);
+	last = 0; q = 0; bad = 0;
+	while (last !== 24'hD5AAAD && q < 400) begin iwm_get(b); last = {last[15:0], b}; q = q + 1; end
+	for (q = 23; q < encn - 1; q = q + 1) begin iwm_get(b); if (b !== encb[q]) bad = bad + 1; end
+	if (bad) begin errors = errors + 1; $display("FAIL: drive %0d track %0d side %0d sector %0d: %0d bytes wrong", drv + 1, t, side, n, bad); end
+	else $display("ok   drive %0d track %0d side %0d sector %0d read back", drv + 1, t, side, n);
+end
+endtask
+
+task moof_main;
+	integer d;
+begin
+	FBYTES = 262144 + 300; FWORDS = FBYTES / 2;      // ends inside a block
+	for (d = 0; d < 2; d = d + 1) begin
+		moof_header(d, 8'd2, 8'd16, 1'b0);
+		gcr_track(d, 0, 0, 3, 74640);
+		gcr_track(d, 0, 1, 60, 74643);               // ends inside a byte
+		gcr_track(d, 1, 0, 120, 75001);
+		gcr_track(d, 1, 1, 493, 74705);              // to the end of the file
+		gold_to_file(d);
+	end
+	mount(0, 0); mount(1, 0);
+	wait_idle;
+	expect_ins(2'b11, "MOOF mounts"); expect_wp(2'b00, "MOOF mounts");
+	swim_wr(4'd9, 8'h00); swim_wr(4'd14, 8'h00); swim_wr(4'd12, 8'h00);
+
+	sel_drive(0);
+	gcr_find(0, 0, 1); moof_put(1, 0); moof_check(0, 0, 1, 0, "drive 1"); moof_read(0, 0, 1);
+	gcr_find(0, 1, 3); moof_put(3, 1); moof_check(0, 1, 1, 0, "wrap"); moof_read(0, 1, 3);
+	sel_drive(1);
+	gcr_find(1, 1, 3); moof_put(3, 1); moof_check(1, 3, 1, 0, "drive 2, last block"); moof_read(1, 1, 3);
+	gcr_find(1, 0, 0); moof_put(0, 1); moof_check(1, 2, 1, 0, "drive 2"); moof_read(1, 0, 0);
+	moof_check(0, 0, 0, 0, "drive 1 untouched");
+
+	// the same sector again, then a step straight after the write
+	gcr_find(1, 0, 0); moof_put(0, 1); seek(0, 0);
+	moof_check(1, 2, 1, 0, "step after a write");
+
+	seek(2, 0); moof_put(1, 1);                      // no bitstream
+	moof_check(1, 0, 0, 0, "blank track");
+
+	option(0); expect_wp(2'b11, "MOOF Off");
+	gcr_find(0, 0, 2); guest_locked; moof_check(1, 0, 0, 0, "MOOF Off");
+	option(1);
+	gcr_find(0, 0, 2); moof_put(2, 1); moof_check(1, 0, 1, 0, "MOOF On again"); moof_read(0, 0, 2);
+
+	gold[1][22] = 1; gold_to_file(1); mount(1, 0); wait_idle;
+	expect_wp(2'b10, "captured locked");
+	gcr_find(0, 0, 1); guest_locked; moof_check(1, 0, 0, 0, "captured locked");
+end
+endtask
+
+// a write the drive refuses must still take every byte
+task guest_locked;
+	integer q;
+begin
+	swim_wr(4'd15, 8'h00);
+	for (q = 0; q < 300; q = q + 1) iwm_put(8'hD5);
+	swim_wr(4'd14, 8'h00);
+end
+endtask
+
+// mfm_write's cells, from its first sync byte to its last gap byte
+task want_mfm;
+	integer q;
+	reg [15:0] c;
+begin
+	wantn = 0; mprev = 0;
+	for (q = 0; q < 12; q = q + 1) want_byte(8'h00);
+	care[0] = 0;                                     // follows the old data
+	repeat (3) want_word(16'h4489);
+	mprev = 1;
+	c = crc_step(16'hCDB4, 8'hFB); want_byte(8'hFB);
+	for (q = 0; q < 512; q = q + 1) begin want_byte(pay[q]); c = crc_step(c, pay[q]); end
+	want_byte(c[15:8]); want_byte(c[7:0]); want_byte(8'h4E);
+end
+endtask
+task want_word(input [15:0] w);
+	integer k;
+	for (k = 15; k >= 0; k = k - 1) begin want[wantn] = w[k]; care[wantn] = 1; wantn = wantn + 1; end
+endtask
+task want_byte(input [7:0] b);
+	integer k;
+	for (k = 7; k >= 0; k = k - 1) begin
+		want[wantn] = !(mprev || b[k]); want[wantn+1] = b[k];
+		care[wantn] = 1; care[wantn+1] = 1; wantn = wantn + 2; mprev = b[k];
+	end
+endtask
+
+task hd_read(input integer t, input side, input integer n);
+	integer q, bad;
+	reg [31:0] last;
+	reg  [7:0] b;
+begin
+	ism_find(t, side, n);
+	last = 0; q = 0; bad = 0;
+	while (last !== 32'hA1A1A1FB && q < 100) begin ism_pop(b); last = {last[23:0], b}; q = q + 1; end
+	for (q = 0; q < 512; q = q + 1) begin ism_pop(b); if (b !== pay[q]) bad = bad + 1; end
+	ism_pop(b);
+	hs = 0; while (!hs[7]) swim_rd(4'h7, hs);
+	if (hs[1]) bad = bad + 1;                        // CRC, as the ROM tests it
+	swim_wr(4'h6, 8'h18);
+	if (bad) begin errors = errors + 1; $display("FAIL: drive %0d track %0d side %0d sector %0d: %0d wrong", drv + 1, t, side, n, bad); end
+	else $display("ok   drive %0d track %0d side %0d sector %0d read back", drv + 1, t, side, n);
+end
+endtask
+
+task hd_main;
+	integer d;
+begin
+	FBYTES = 4194304; FWORDS = 2097152;
+	for (d = 0; d < 2; d = d + 1) begin
+		moof_header(d, 8'd3, 8'd8, 1'b0);
+		hd_track(d, 0, 0, 3, 200000);
+		hd_track(d, 1, 0, 100, 200011);
+		hd_track(d, 1, 1, 8143, 200000);             // ends with the file
+		gold_to_file(d);
+	end
+	mount(0, 0); mount(1, 0);
+	wait_idle;
+	expect_ins(2'b11, "HD MOOF mounts"); expect_wp(2'b00, "HD MOOF mounts");
+	swim_wr(4'hF, 8'h57); swim_wr(4'hF, 8'h17); swim_wr(4'hF, 8'h57); swim_wr(4'hF, 8'h57);
+	swim_wr(4'h5, 8'h20); swim_wr(4'h6, 8'h04);
+	for (d = 0; d < 2; d = d + 1) begin
+		ism_drive(d);
+		SEL = 1; repeat (20) @(posedge clk); ism_strobe(3'b001); SEL = 0;
+	end
+	ism_drive(1); mfm_write(1, 1, 18, 0); want_mfm; moof_check(1, 3, 1, 48, "HD drive 2, end of the file"); hd_read(1, 1, 18);
+	ism_drive(0); mfm_write(1, 0, 5, 0);  want_mfm; moof_check(0, 2, 1, 48, "HD drive 1"); hd_read(1, 0, 5);
+	moof_check(1, 0, 0, 0, "HD drive 2 untouched");
+	option(0);
+	mfm_write(0, 0, 9, 0); moof_check(0, 0, 0, 0, "HD Off");
+	option(1);
+	mfm_write(0, 0, 9, 0); want_mfm; moof_check(0, 0, 1, 48, "HD On again"); hd_read(0, 0, 9);
 end
 endtask
 
@@ -818,7 +1184,9 @@ initial begin : main
 	repeat (40) @(posedge clk);
 	cpu_run = 1;
 
-	if ($test$plusargs("mfm")) mfm_main;
+	if ($test$plusargs("moofhd")) hd_main;
+	else if ($test$plusargs("moof")) moof_main;
+	else if ($test$plusargs("mfm")) mfm_main;
 	else gcr_main;
 
 	cpu_run = 0;
