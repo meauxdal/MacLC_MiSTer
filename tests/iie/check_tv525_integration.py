@@ -29,7 +29,7 @@ with tempfile.TemporaryDirectory() as folder:
             for route in ('assignCLK_VIDEO=clk_tv525;', "assignCE_PIXEL=1'b1;",
                           'assignVGA_F1=tv_field;', 'assignDDRAM_CLK=clk_mem;',
                           'tv525_pipeline#(.FILTER_ENABLE(1))crt_tv(', '.source_rgb(native_rgb)',
-                          'P2O12,Deflicker,Strong,Mild,Off;', '.filter_mode(tv_filter_sync)',
+                          'P1O[2:1],Deflicker,Strong,Mild,Off;', '.filter_mode(tv_filter_sync)',
                           '.waitrequest(DDRAM_BUSY)', '.readdatavalid(DDRAM_DOUT_READY)'):
                 assert route in source, route
         else:

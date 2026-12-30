@@ -284,7 +284,10 @@ The core emulates the **Apple Ethernet LC Twisted Pair card** (a SONIC-based car
 
 Keyboard and mouse are delivered over a wire-level ADB device model. The **Alt** key maps to
 the Mac's Command (⌘) key and the **Windows** key maps to Option (⌥). The numeric keypad is
-emulated.
+emulated. **Input > Swap Alt/Win keys** reverses those assignments.
+
+**Input > Mouse speed** takes effect immediately. **Normal** passes motion through unchanged.
+Choose **/2**, **/4** or **/8** to slow a high-resolution mouse.
 
 ## Building from source
 

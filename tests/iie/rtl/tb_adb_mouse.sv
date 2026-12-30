@@ -4,12 +4,15 @@
 module tb_adb_mouse;
     reg clk = 0, reset = 1, host_line = 1;
     reg [24:0] ps2_mouse = 0;
+    reg [1:0] speed = 0;
+    wire [24:0] scaled;
+    se30_mouse_speed scaler (.clk(clk), .speed(speed), .ps2_in(ps2_mouse), .ps2_out(scaled));
     wire dev_line;
     always #15.625 clk = ~clk;
 
     adb_device dut (
         .clk(clk), .reset(reset), .host_line(host_line), .dev_line(dev_line),
-        .ps2_key(11'd0), .ps2_mouse(ps2_mouse), .osd_chord(3'd0), .capslock()
+        .ps2_key(11'd0), .ps2_mouse(scaled), .osd_chord(3'd0), .capslock()
     );
 
     integer sum_x = 0, sum_y = 0, want_x = 0, want_y = 0;
@@ -121,6 +124,20 @@ module tb_adb_mouse;
             join
             drain; check("motion at the take");
         end
+        for (i = 1; i <= 3; i = i + 1) begin
+            speed = i[1:0];
+            repeat (1 << i) packet(1, -3, 1);
+            want_x += 1 - (1 << i);
+            want_y += 3 - (3 << i);
+            drain; check("fractional motion");
+            if (!down) $fatal(1, "scaled press lost");
+            packet(-16, 24, 0);
+            want_x += 16 - (16 >> i);
+            want_y += 24 - (24 >> i);
+            drain; check("signed scaled motion");
+            if (down) $fatal(1, "scaled release lost");
+        end
+        speed = 0;
         for (i = 0; i < 20; i = i + 1) packet(255, 0, 0);
         drain;
         if (sum_x - (want_x - 5100) != 2047) $fatal(1, "queue did not saturate");

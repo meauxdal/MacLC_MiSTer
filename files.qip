@@ -43,7 +43,6 @@ set_global_assignment -name SYSTEMVERILOG_FILE MacLC.sv
 set_global_assignment -name QIP_FILE rtl/Apple-IIe-Card/Apple-IIe-Card.qip
 set_global_assignment -name SYSTEMVERILOG_FILE rtl/maclc_iie_binding.sv
 set_global_assignment -name SYSTEMVERILOG_FILE rtl/iie_declrom.sv
-set_global_assignment -name SYSTEMVERILOG_FILE rtl/iie_status_overlay.sv
 set_global_assignment -name SYSTEMVERILOG_FILE rtl/iie_led_overlay.sv
 set_global_assignment -name QIP_FILE rtl/TV525/tv525.qip
 set_global_assignment -name VERILOG_FILE rtl/pll_tv.v

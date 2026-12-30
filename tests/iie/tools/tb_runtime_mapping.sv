@@ -80,11 +80,14 @@ module tb_runtime_mapping;
         check_mapping(1, 16'hFCC5);
         if (!dut.fault) $fatal(1, "unarmed command did not fault");
         write_reg(6'h20, 1, 16'h0802);
+        check_mapping(1, 16'hFCC5);
+        if (dut.fault || debug_trace[71:16] !== 56'h0088FC60000000)
+            $fatal(1, "reset failed to clear fault or preserve context");
         write_reg(6'h21, 0, 16'h0023);
         write_reg(6'h20, 0, 16'h0080);
-        check_mapping(1, 16'hFCC5);
-        if (debug_trace[71:16] !== 56'h0088FC60000000)
-            $fatal(1, "cleanup overwrote first-fault command context");
+        check_mapping(1, 16'h2355);
+        if (debug_trace[71:16] !== 56'h00802340000000)
+            $fatal(1, "restart context mismatch %h", debug_trace[71:16]);
         @(negedge clk); por_n = 0;
         repeat (4) @(posedge clk);
         if (debug_trace !== 0 || dut.fault) $fatal(1, "cold reset retained fault trace");
@@ -97,11 +100,14 @@ module tb_runtime_mapping;
         if (debug_trace[71:16] !== 56'h00A8FC20000000)
             $fatal(1, "diagnostic run context mismatch");
         write_reg(6'h20, 1, 16'h0802);
+        check_mapping(0, 16'hFC15);
+        if (dut.fault || debug_trace[71:16] !== 56'h00A8FC20000000)
+            $fatal(1, "reset failed to clear fault or preserve context");
         write_reg(6'h21, 0, 16'h0023);
         write_reg(6'h20, 0, 16'h0080);
-        check_mapping(1, 16'hFC15);
-        if (debug_trace[71:16] !== 56'h00A8FC20000000)
-            $fatal(1, "runtime restart overwrote diagnostic fault context");
+        check_mapping(1, 16'h2325);
+        if (debug_trace[71:16] !== 56'h00802300000000)
+            $fatal(1, "runtime restart context mismatch %h", debug_trace[71:16]);
         $display("PASS runtime mapping, sampled start context and sticky first-fault trace");
         $finish;
     end

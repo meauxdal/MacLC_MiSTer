@@ -41,9 +41,6 @@ module emu
 	assign {SD_SCK, SD_MOSI, SD_CS} = 'Z;
 
     wire iie_diagnostic_boundary, iie_diagnostic_fault;
-    wire [271:0] iie_debug_status;
-    wire [127:0] iie_drive_debug;
-    wire [95:0] iie_scan_debug;
     reg [24:0] iie_diagnostic_ticks = 0;
     always @(posedge clk_sys) begin
         if (!pll_locked || (!iie_diagnostic_boundary && !iie_diagnostic_fault))
@@ -114,7 +111,6 @@ module emu
 		"SC0,IMGVHDHDA,HDD 0;",
 		"SC1,IMGVHDHDA,HDD 1;",
 `ifndef MACLC_NO_CDROM
-		"-;",
 		"SC4,ISOTO*CUEBINCHD,CD;",
 `endif
 		// IIe card 5.25 drives are slots 8 and 9 (needs updated Main)
@@ -131,26 +127,35 @@ module emu
 
 		// Submenu headers go in page order
 		// Aspect ratio and scale apply immediately
-		"P2,Audio & Video;",
-		"P2-;",
-		"P2OA,Monitor,640x480,512x384;",
+`ifdef MACLC_NO_MT32PI
+		"P1,Video;",
+`else
+		"P1,Audio & Video;",
+`endif
+		"P1-;",
+		"P1O[10],Monitor,640x480,512x384;",
 `ifdef MAC_TV525
-		"P2O12,Deflicker,Strong,Mild,Off;",
+		"P1O[2:1],Deflicker,Strong,Mild,Off;",
 `endif
-		"P2O78,Aspect ratio,Original,Full Screen,[ARC1],[ARC2];",
-		"P2OCD,Scale,Normal,V-Integer,Narrower HV-Integer,Wider HV-Integer;",
+		"P1O[8:7],Aspect ratio,Original,Full Screen,[ARC1],[ARC2];",
+		"P1O[13:12],Scale,Normal,V-Integer,Narrower HV-Integer,Wider HV-Integer;",
 `ifndef MACLC_NO_MT32PI
-		"P2-;",
-		"P2-,MT32-pi;",
-		"P2OO,Use MT32-pi,Yes,No;",
-		"H1P2OQ,Synthesizer,Munt,FluidSynth;",
-		"h1P2-;",
-		"H2P2ORS,Munt ROM,MT-32 v1,MT-32 v2,CM-32L;",
-		"H3P2OTV,SoundFont,0,1,2,3,4,5,6,7;",
-		"h1P2-;",
-		"H1P2OMN,Show info,No,Yes,LCD-On,LCD-Auto;",
-		"h1P2-;",
+		"P1-;",
+		"P1-,MT32-pi;",
+		"P1O[24],Use MT32-pi,Yes,No;",
+		"H1P1O[26],Synthesizer,Munt,FluidSynth;",
+		"h1P1-;",
+		"H2P1O[28:27],Munt ROM,MT-32 v1,MT-32 v2,CM-32L;",
+		"H3P1O[31:29],SoundFont,0,1,2,3,4,5,6,7;",
+		"h1P1-;",
+		"H1P1O[23:22],Show info,No,Yes,LCD-On,LCD-Auto;",
+		"h1P1-;",
 `endif
+
+		"P2,Input;",
+		"P2-;",
+		"P2O[40:39],Mouse speed,Normal,/2,/4,/8;",
+		"P2O[21],Swap Alt/Win keys,No,Yes;",
 
 		"P3,Apple IIe Card;",
 		"P3-;",
@@ -160,12 +165,8 @@ module emu
 		"P3-;",
 		"P3OP,Y-cable,Drive + joystick,Two drives;",
 		"P3OK,ROM mapping,Automatic,Runtime;",
-`ifdef USE_IIE_OVERLAY
-		"P3O9,Trial overlay,On,Off;",
-`else
 `ifndef MAC_TV525
 		"P3O9,Drive and Caps LEDs,On,Off;",
-`endif
 `endif
 
 		"P4,Advanced;",
@@ -186,10 +187,8 @@ module emu
 		"P4o45,Network interface,eth0,tap0,macvlan,eth1;",
 		"P4o03,MAC suffix,0,1,2,3,4,5,6,7,8,9,A,B,C,D,E,F;",
 `endif
-		"P4-;",
-		"P4OL,Swap Alt/Win keys,No,Yes;",
 
-		"-;",
+		"H0-;",
 		"h0-,Changes pending;",
 		"R0,Apply and reset;",
 `ifndef MACLC_NO_MT32PI
@@ -430,7 +429,11 @@ module emu
 	wire [10:0] ps2_key_m = {ps2_key[10:9], !status[21] ? key_sc :
 	                         key_sc == 9'h011 ? 9'h11F : key_sc == 9'h111 ? 9'h127 :
 	                         key_sc == 9'h11F ? 9'h011 : key_sc == 9'h127 ? 9'h111 : key_sc};
-	wire [24:0] ps2_mouse;
+	wire [24:0] ps2_mouse, ps2_mouse_scaled;
+	se30_mouse_speed mouse_speed (
+		.clk(clk_sys), .speed(status[40:39]),
+		.ps2_in(ps2_mouse), .ps2_out(ps2_mouse_scaled)
+	);
 	wire        capslock;
 
 	wire [24:0] ioctl_addr;
@@ -758,8 +761,8 @@ module emu
 	// Video Output — V8 video, then the MT32-pi LCD overlay (ao486
 	// convention: inside the LCD box the video dims to the low 6 bits and the
 	// white text pixel is OR'd into the top 2 bits; mt32_lcd_en/pix are on
-	// clk_vid inside sys/mt32pi.sv), then the debug HUD, then the IIe status
-	// overlay. The result (native_rgb) goes out directly or through the 480i
+	// clk_vid inside sys/mt32pi.sv), then the debug HUD, then the IIe drive
+	// and Caps LEDs. The result (native_rgb) goes out directly or through the 480i
 	// pipeline.
 `ifndef MACLC_NO_MT32PI
 	wire       mt32_lcd   = mt32_lcd_en & mt32_lcd_on;
@@ -787,17 +790,7 @@ module emu
     wire [23:0] native_rgb;
     wire [1:0] iie_motor, iie_activity;
     wire iie_display;
-`ifdef USE_IIE_OVERLAY
-    iie_status_overlay iie_status (
-        .clk_sys(clk_sys), .clk_vid(clk_vid), .reset(!pll_locked),
-        .enable_sys(!status[9]),
-        .ce_pixel(v8_ce_pix), .de(v8_de), .vblank(v8_vblank), .status_sys(iie_debug_status),
-        .pvia_sys({pvia_ram_config_out, pvia_video_config}),
-        .drive_sys(iie_drive_debug), .scan_sys(iie_scan_debug),
-        .red_in(hud_vga_r), .green_in(hud_vga_g), .blue_in(hud_vga_b),
-        .red_out(native_rgb[23:16]), .green_out(native_rgb[15:8]), .blue_out(native_rgb[7:0])
-    );
-`elsif MAC_TV525
+`ifdef MAC_TV525
     assign native_rgb = {hud_vga_r, hud_vga_g, hud_vga_b};
 `else
     iie_led_overlay iie_leds (
@@ -2833,7 +2826,7 @@ module emu
 		.ps2_key(ps2_key_m),
 		.osd_chord(status[17:15]),
 		.capslock(capslock),
-		.ps2_mouse(ps2_mouse),
+		.ps2_mouse(ps2_mouse_scaled),
 		// serial uart
 		.serialIn(serialIn),
 		.serialOut(serialOut),
@@ -3331,7 +3324,7 @@ module emu
         .memory_ready(iie_memory_ready), .host_reset(!_cpuReset),
         .pds_address(cpuAddr), .pds_fc(cpuFC), .pds_as_n(_cpuAS),
         .pds_uds_n(_cpuUDS), .pds_lds_n(_cpuLDS), .pds_rw(_cpuRW), .pds_write_data(cpuDataOut),
-        .runtime_mode(status[20]), .debug_status(iie_debug_status), .diagnostic_boundary(iie_diagnostic_boundary), .diagnostic_fault(iie_diagnostic_fault),
+        .runtime_mode(status[20]), .debug_status(), .diagnostic_boundary(iie_diagnostic_boundary), .diagnostic_fault(iie_diagnostic_fault),
         .claim(iie_card_claim_raw), .dtack_n(iie_card_dtack_n), .error(iie_card_error),
         .pds_read_data(iie_card_read_data),
         .floppy_req(flp_mem_req), .floppy_addr(flp_mem_addr), .floppy_ack(flp_mem_ack), .floppy_data(flp_mem_dout),
@@ -3363,7 +3356,7 @@ module emu
         .drive2_connected(iie_two_drives),
         .clk(clk_sys), .cold_reset(!pll_locked_s),
         .control(iie_iwm_control), .drive(iie_iwm_drive),
-        .write_protect(!iie_write_on), .active(iie_drive_active), .debug(iie_drive_debug), .scan_debug(iie_scan_debug),
+        .write_protect(!iie_write_on), .active(iie_drive_active), .debug(), .scan_debug(),
         .sd_lba({sd_lba[VD_IIE_DRIVE2], sd_lba[VD_IIE_DRIVE1]}),
         .sd_rd({sd_rd[VD_IIE_DRIVE2], sd_rd[VD_IIE_DRIVE1]}),
         .sd_wr({sd_wr[VD_IIE_DRIVE2], sd_wr[VD_IIE_DRIVE1]}),
