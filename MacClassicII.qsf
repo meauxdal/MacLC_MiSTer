@@ -1,0 +1,5 @@
+set_global_assignment -name TOP_LEVEL_ENTITY sys_top
+source MacLCII.qsf
+set_global_assignment -name VERILOG_MACRO "MACCLASSICII=1"
+set_global_assignment -name VERILOG_FILE rtl/pll_eagle.v
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/eagle_video.sv

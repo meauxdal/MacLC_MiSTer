@@ -246,6 +246,7 @@ module dataController_top(
 	
 	parameter SCSI_DEVS = 2;
 	parameter EXT_DRIVE = 0;   // 1 fits the second floppy drive
+	parameter EAGLE = 0;
 	
 	// Mac-Plus-style sound DMA removed — ASC handles all audio in the LC core.
 
@@ -567,7 +568,8 @@ module dataController_top(
 	// scribbling below the stack. The old $55 placeholder read PA7=0.
 	// Bit0 deliberately stays 1 (as every hardware-validated build to date);
 	// MAME would tie it to the FPU-sense config — evaluate separately.
-	assign via_pa_i = 8'hD5;
+	// ROM 3193670E masks PA with $56 and matches $12 for Classic II.
+	assign via_pa_i = EAGLE ? 8'h93 : 8'hD5;
 	// Sound volume still comes from PA[2:0] output latch
 	assign snd_vol = ~via_pa_oe[2:0] | via_pa_o[2:0];
 	assign driveSel = ~via_pa_oe[4] | via_pa_o[4];  // Drive select from VIA PA4
@@ -1038,7 +1040,7 @@ module dataController_top(
 	);
 
 	// SCC
-	scc s(
+	scc #(.PCLK_ZERO_COUNT(EAGLE)) s(
 		.clk(clk32),
 		.cep(clk8_en_p),
 		.cen(clk8_en_n),

@@ -1,4 +1,6 @@
-module addrController_top(
+module addrController_top #(
+	parameter EAGLE = 1'b0
+)(
 	// clocks:
 	input clk,
 `ifdef MACLCII
@@ -250,9 +252,13 @@ module addrController_top(
 	// still held — everything the BRAM port needs is naturally valid.
 	reg cpu_wr_ack_q;
 	always @(posedge clk) cpu_wr_ack_q <= cpu_wr_ack;
-	assign vram_waddr = vram_packed[17:0];
-	assign vram_we = selectVRAM && !_cpuRW && vram_col_visible &&
-	                 cpu_wr_ack && !cpu_wr_ack_q;
+	// Classic II screen $9F9A80-$9FEFFF. Match physical words so writes
+	// through the low motherboard alias update the same display.
+	wire eagle_screen = selectRAM && ram_sdram_word >= 23'h0fcd40 &&
+	                    ram_sdram_word < 23'h0ff800;
+	assign vram_waddr = EAGLE ? ram_sdram_word[17:0] - 18'h3cd40 : vram_packed[17:0];
+	assign vram_we = !_cpuRW && cpu_wr_ack && !cpu_wr_ack_q &&
+	                 (EAGLE ? eagle_screen : (selectVRAM && vram_col_visible));
 
 `ifdef SIMULATION
 	// Phase-C debug: is the BRAM mirror strobe firing once per VRAM write

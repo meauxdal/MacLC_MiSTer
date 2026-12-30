@@ -60,6 +60,11 @@ module emu
 	assign HDMI_BLACKOUT = 0;
 	assign HDMI_BOB_DEINT = 0;
 
+`ifdef MACCLASSICII
+	localparam EAGLE = 1'b1;
+`else
+	localparam EAGLE = 1'b0;
+`endif
 	wire [1:0] ar = status[8:7];
 	video_freak video_freak
 	(
@@ -67,9 +72,8 @@ module emu
 		.VGA_DE_IN(VGA_DE),
 		.VGA_DE(),
 
-		// Both LC monitor modes are 4:3 (640x480 and 512x384)
-		.ARX((!ar) ? 12'd4 : (ar - 1'd1)),
-		.ARY((!ar) ? 12'd3 : 12'd0),
+		.ARX((!ar) ? (EAGLE ? 12'd512 : 12'd4) : (ar - 1'd1)),
+		.ARY((!ar) ? (EAGLE ? 12'd342 : 12'd3) : 12'd0),
 		.CROP_SIZE(0),
 		.CROP_OFF(0),
 		.SCALE(status[13:12])
@@ -93,7 +97,11 @@ module emu
 	`include "build_id.v"
 	localparam CONF_STR = {
 `ifdef MACLCII
+`ifdef MACCLASSICII
+		"MacClassicII;UART57600:115200,MIDI;",
+`else
 		"MacLCII;UART57600:115200,MIDI;",
+`endif
 `else
 		"MACLC;UART57600:115200,MIDI;",
 `endif
@@ -113,6 +121,7 @@ module emu
 `ifndef MACLC_NO_CDROM
 		"SC4,ISOTO*CUEBINCHD,CD;",
 `endif
+`ifndef MACCLASSICII
 		// IIe card 5.25 drives are slots 8 and 9 (needs updated Main)
 		"-;",
 		"S8,WOZDSKDO PO NIB2MG,5.25\" 1;",
@@ -122,6 +131,7 @@ module emu
 		"O4,Memory,4 MB,10 MB;",
 `else
 		"O4,Memory,2 MB,10 MB;",
+`endif
 `endif
 		"-;",
 
@@ -133,7 +143,9 @@ module emu
 		"P1,Audio & Video;",
 `endif
 		"P1-;",
+`ifndef MACCLASSICII
 		"P1O[10],Monitor,640x480,512x384;",
+`endif
 `ifdef MAC_TV525
 		"P1O[2:1],Deflicker,Strong,Mild,Off;",
 `endif
@@ -157,6 +169,7 @@ module emu
 		"P2O[40:39],Mouse speed,Normal,/2,/4,/8;",
 		"P2O[21],Swap Alt/Win keys,No,Yes;",
 
+`ifndef MACCLASSICII
 		"P3,Apple IIe Card;",
 		"P3-;",
 		"P3RF,Warm Reset (Ctrl-Reset);",
@@ -167,6 +180,7 @@ module emu
 		"P3OK,ROM mapping,Automatic,Runtime;",
 `ifndef MAC_TV525
 		"P3O9,Drive and Caps LEDs,On,Off;",
+`endif
 `endif
 
 		"P4,Advanced;",
@@ -291,7 +305,7 @@ module emu
 	reg [31:0] cfg = 0;
 	always @(posedge clk_sys) if (~n_reset) cfg <= status[31:0];
 	// Settings that wait for reset; excludes unused bits and momentary actions.
-	localparam [31:0] CFG_MASK = 32'hFFCC0410;
+	localparam [31:0] CFG_MASK = EAGLE ? 32'hFDC00000 : 32'hFFCC0410;
 	wire iie_two_drives = cfg[25];
 	// OSD Floppy write, for the Mac floppies and the IIe drives. It acts at
 	// once, except that a drive finishes what it is writing, so it needs no
@@ -790,7 +804,9 @@ module emu
     wire [23:0] native_rgb;
     wire [1:0] iie_motor, iie_activity;
     wire iie_display;
-`ifdef MAC_TV525
+`ifdef MACCLASSICII
+    assign native_rgb = {hud_vga_r, hud_vga_g, hud_vga_b};
+`elsif MAC_TV525
     assign native_rgb = {hud_vga_r, hud_vga_g, hud_vga_b};
 `else
     iie_led_overlay iie_leds (
@@ -812,7 +828,7 @@ module emu
     wire [63:0] vram_ddr_writedata, vram_ddr_readdata;
     wire        vram_ddr_read, vram_ddr_write;
     wire        vram_ddr_waitrequest, vram_ddr_readdatavalid;
-`ifdef VRAM_BRAM
+`ifdef MACCLASSICII
     assign vram_ddr_address = 0;
     assign vram_ddr_burstcount = 0;
     assign vram_ddr_byteenable = 0;
@@ -962,6 +978,14 @@ module emu
     );
     assign DDRAM_CLK = clk_mem;
 
+	wire clk_vid, pll_video_locked;
+	wire v8_iie_video;
+`ifdef MACCLASSICII
+	wire pix_quiet = 1'b0;
+	pll_eagle pllv (
+		.refclk(CLK_50M), .outclk_0(clk_vid), .locked(pll_video_locked)
+	);
+`else
 	// ------------------------------------------------------------------------
 	// Dedicated pixel clock (pll_video) — true per-monitor scanout rates.
 	// The V8 used to scan out at clk_sys/2 = 16.25 MHz in every mode, so VGA
@@ -979,7 +1003,6 @@ module emu
 	// The static config is C0=12 (58.74 MHz) so STA constrains the clk_vid
 	// domain at the FASTEST runtime rate; the FSM retargets the OSD-selected
 	// monitor right after first lock (video is reset-held until locked).
-	wire clk_vid, pll_video_locked;
 	wire [63:0] reconfig_to_pll, reconfig_from_pll;
 	pll_video pllv
 	(
@@ -1009,7 +1032,6 @@ module emu
 		.reconfig_from_pll(reconfig_from_pll)
 	);
 
-	wire v8_iie_video;  // IIe 560x384 display mode, assigned at the PseudoVIA wiring below
 	// C0 counter value per monitor: {[22:18] counter#=0, [17] odd-div,
 	// [16] bypass, [15:8] high count, [7:0] low count} — layout per
 	// sys/pll_cfg/altera_pll_reconfig_core.v:557-569.
@@ -1071,6 +1093,7 @@ module emu
 		end
 	end
 
+`endif
 	// Video-domain reset: hold scanout in reset until its PLL locks, released
 	// synchronously in clk_vid. (*_meta = 2FF first stage, false-pathed in
 	// MacLC.sdc.)
@@ -1130,7 +1153,9 @@ module emu
 	//   10MB = $E4  (2MB board + 4MB + 4MB SIMMs => 8MB bank A)
 	// NOTE: currently only the 2MB config is validated against MAME (-ramsize 2M).
 	// The 10MB path is not yet verified — see docs and addrController_top.v.
-`ifdef MACLCII
+`ifdef MACCLASSICII
+	wire [7:0] configRAMSize = 8'h24;
+`elsif MACLCII
 	// LC II: 4 MB on the board. The V8 uses 2 MB of it beside 8 MB of SIMMs.
 	wire [7:0] configRAMSize = cfg[4] ? 8'hE4 : 8'h04;
 `else
@@ -1763,7 +1788,9 @@ module emu
 	always @(posedge clk_sys) periph_din_reg <= dataControllerDataOut;
 	// Empty slot space reads $FFFF. On the LC II it also holds the IIe card's
 	// declaration ROM.
-`ifdef MACLCII
+`ifdef MACCLASSICII
+	wire [15:0] slot_dout = 16'hFFFF;
+`elsif MACLCII
 	wire [15:0] slot_dout;
 	iie_declrom iie_declrom ( .clk( clk_sys ), .address( cpuAddr ), .data( slot_dout ) );
 `else
@@ -1891,7 +1918,7 @@ module emu
 
 	// Driven by the floppy slots further down. Bit 0 is drive 1.
 	wire [1:0] dsk_ins;
-	addrController_top ac0
+	addrController_top #(.EAGLE(EAGLE)) ac0
 	(
 		.flp_present(dsk_ins),
 		.clk(clk_sys),
@@ -1989,7 +2016,7 @@ module emu
 	// (verilator/sim.v hardwires 4'h6 — no sim-side counterpart needed.)
 	reg [3:0] v8_monitor_id = 4'h6;  // 640x480 VGA until first reset sample
 	always @(posedge clk_sys) begin
-		if (~n_reset) v8_monitor_id <= status[10] ? 4'h2 :  // 512x384 12" RGB
+		if (~n_reset) v8_monitor_id <= !EAGLE && status[10] ? 4'h2 :  // 512x384 12" RGB
 		                                            4'h6;   // 640x480 VGA
 	end
 
@@ -2530,6 +2557,25 @@ module emu
 	);
 `endif // USE_DBG_OBSERVER
 
+`ifdef MACCLASSICII
+	wire eagle_white, eagle_hs_n, eagle_vs_n;
+	eagle_video #(.MISTER_SYNC(1'b1)) video (
+		.clk_sys(clk_sys), .clk_pix(clk_vid), .reset(vidrst_s),
+		.waddr(vram_bram_waddr[13:0]), .wdata(memoryDataOut),
+		.be({~_cpuUDS, ~_cpuLDS}), .we(vram_bram_we),
+		.hblank(v8_hblank), .vblank(v8_vblank),
+		.hsync_n(eagle_hs_n), .vsync_n(eagle_vs_n), .white(eagle_white)
+	);
+	assign v8_hsync = ~eagle_hs_n;
+	assign v8_vsync = ~eagle_vs_n;
+	assign v8_de = !v8_hblank && !v8_vblank;
+	assign v8_ce_pix = 1'b1;
+	assign {v8_vga_r, v8_vga_g, v8_vga_b} = {24{eagle_white}};
+	assign v8_native_width = 10'd512;
+	assign v8_native_height = 9'd342;
+	assign v8_words_per_line = 11'd32;
+	assign ariel_pixel_addr = 8'd0;
+`else
 	maclc_v8_video v8_video(
 		.clk_sys(clk_vid),      // scanout runs on the dedicated pixel clock
 		.clk8_en_p(clk8_en_p),
@@ -2620,6 +2666,7 @@ module emu
 		.wq_overflow(vram_wq_overflow),
 		.wq_peak(vram_wq_peak)
 	);
+`endif
 `endif
 
 	// ASC sample outputs (Commit C will route to AUDIO_L/R)
@@ -2763,7 +2810,7 @@ module emu
 	wire  [1:0] wc_req, wc_ack, wc_done;
 	wire [21:0] wc_commit_addr[2];
 
-	dataController_top #(.EXT_DRIVE(FLOPPIES > 1)) dataController (
+	dataController_top #(.EAGLE(EAGLE), .EXT_DRIVE(FLOPPIES > 1)) dataController (
 		.clk32(clk_sys),
 		.clk8_en_p(clk8_en_p),
 		.clk8_en_n(clk8_en_n),
@@ -3316,6 +3363,28 @@ module emu
 	wire sdram_reinit = (sdram_reinit_cnt != 0);
 
     wire iie_memory_ready;
+`ifdef MACCLASSICII
+    // No LC PDS. Route the Mac floppy directly to the shared SDRAM port.
+    assign iie_card_claim_raw = 1'b0;
+    assign iie_card_dtack_n = 1'b1;
+    assign iie_card_error = 1'b0;
+    assign iie_card_read_data = 16'hFFFF;
+    assign iie_diagnostic_boundary = 1'b0;
+    assign iie_diagnostic_fault = 1'b0;
+    assign iie_native_req = flp_mem_req;
+    assign iie_native_we = 1'b0;
+    assign iie_native_addr = flp_mem_addr;
+    assign iie_native_din = 16'd0;
+    assign flp_mem_ack = iie_native_ack;
+    assign flp_mem_dout = iie_native_dout;
+    assign iie_sd_blk_cnt = 12'd0;
+    assign sd_rd[VD_IIE_DRIVE2:VD_IIE_DRIVE1] = 2'd0;
+    assign sd_wr[VD_IIE_DRIVE2:VD_IIE_DRIVE1] = 2'd0;
+    assign sd_lba[VD_IIE_DRIVE1] = 32'd0;
+    assign sd_lba[VD_IIE_DRIVE2] = 32'd0;
+    assign sd_buff_din[VD_IIE_DRIVE1] = 16'd0;
+    assign sd_buff_din[VD_IIE_DRIVE2] = 16'd0;
+`else
     wire [22:0] iie_iwm_control;
     wire [11:0] iie_iwm_drive;
     maclc_iie_binding #(.IWM_BACKEND(1'b1)) iie_card (
@@ -3332,12 +3401,6 @@ module emu
         .native_din(iie_native_din), .native_ack(iie_native_ack), .native_dout(iie_native_dout),
         .iwm_control(iie_iwm_control), .iwm_drive(iie_iwm_drive)
     );
-
-    // Slot 7 is never used (see THE MOUNT WORD).
-    assign sd_lba[VD_SPARE]      = 32'd0;
-    assign sd_rd [VD_SPARE]      = 1'b0;
-    assign sd_wr [VD_SPARE]      = 1'b0;
-    assign sd_buff_din[VD_SPARE] = 16'd0;
 
     wire iie_drive_active;
     assign iie_motor = {iie_drive_active && iie_iwm_control[5] && iie_two_drives,
@@ -3368,6 +3431,13 @@ module emu
         .img_mounted({img_mounted[VD_IIE_DRIVE2], img_mounted[VD_IIE_DRIVE1]}),
         .img_readonly(img_readonly), .img_size(img_size)
     );
+`endif
+    // Slot 7 is never used (see THE MOUNT WORD).
+    assign sd_lba[VD_SPARE]      = 32'd0;
+    assign sd_rd [VD_SPARE]      = 1'b0;
+    assign sd_wr [VD_SPARE]      = 1'b0;
+    assign sd_buff_din[VD_SPARE] = 16'd0;
+
 	sdram sdram
 	(
 		// system interface

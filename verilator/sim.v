@@ -5,7 +5,7 @@
 //  Adapted from MacLC.sv for simulation
 //============================================================================
 
-module emu
+module emu #(parameter EAGLE = 1'b0)
 (
 	input         clk_sys,
 `ifdef MACLCII
@@ -195,7 +195,7 @@ module emu
 
 	// Mac LC memory configuration
 `ifdef MACLCII
-	wire [7:0] configRAMSize = 8'h04; // 4MB board, no SIMM
+	wire [7:0] configRAMSize = EAGLE ? 8'h24 : 8'h04;
 `else
 	wire [7:0] configRAMSize = 8'h24; // 2MB: no SIMM, 2MB board only
 `endif
@@ -693,7 +693,7 @@ module emu
 	// Forward declarations: assigned with the rest of the disk-mount state
 	// further down; needed here for addrController's flp_present gate.
 	wire dsk_int_ins;
-	addrController_top ac0
+	addrController_top #(.EAGLE(EAGLE)) ac0
 	(
 		.flp_present({1'b0, dsk_int_ins}),
 		.clk(clk_sys),
@@ -851,60 +851,80 @@ module emu
 		.irq(asc_irq)
 	);
 
-	// Historic 16.25 MHz pixel cadence: the sim keeps scanout on clk_sys with a
-	// /2 advance enable (the FPGA now runs the module on a real per-monitor
-	// pixel clock with pix_ce=1 — see rtl/pll_video.v / MacLC.sv). Keeping the
-	// sim on the old grid preserves boot frame counts (screenshot @350 etc).
-	reg sim_pix_ce = 1'b0;
-	always @(posedge clk_sys) sim_pix_ce <= ~sim_pix_ce;
-
-	maclc_v8_video v8_video(
-		.clk_sys(clk_sys),
-		.clk8_en_p(clk8_en_p),
-		.pix_ce(sim_pix_ce),
-		.reset(~n_reset),
-
-		.video_mode(v8_video_mode),
-		.monitor_id(v8_monitor_id),
-		.iie_mode(pvia_ram_config_out[0]),
-
-		.hsync(v8_hsync),
-		.vsync(v8_vsync),
-		.hblank(v8_hblank),
-		.vblank(v8_vblank),
-		.vga_r(v8_vga_r),
-		.vga_g(v8_vga_g),
-		.vga_b(v8_vga_b),
-		.de(v8_de),
-		.ce_pix(v8_ce_pix),  // drives CE_PIXEL so the sim samples one pixel per real pixel-clock
-
-		.palette_addr(ariel_pixel_addr),
-		.palette_data(ariel_palette_data),
-
-		.words_per_line(v8_words_per_line),
-		.vram_raddr(v8_vram_raddr),
-		.vram_rdata(v8_vram_rdata)
-	);
-
-	// On-chip framebuffer (BRAM). Video reads port B (Phase 2); CPU VRAM writes
-	// are mirrored into port A. Single clk_sys domain => coherent. Must match MacLC.sv.
 	wire [10:0] v8_words_per_line;
 	wire [17:0] vram_bram_waddr;
 	wire        vram_bram_we;
-	wire [17:0] v8_vram_raddr;
-	wire [15:0] v8_vram_rdata;
 
-	vram_bram vram_fb(
-		.a_clk(clk_sys),
-		.b_clk(clk_sys),   // sim: single domain (FPGA: b_clk = pixel clock)
-		.a_addr(vram_bram_waddr),
-		.a_din(memoryDataOut),
-		.a_be({~_cpuUDS, ~_cpuLDS}),
-		.a_we(vram_bram_we),
-		.a_dout(),                 // CPU reads still from SDRAM (dropped later)
-		.b_addr(v8_vram_raddr),    // video scanline prefetch
-		.b_dout(v8_vram_rdata)
-	);
+	if (EAGLE) begin : eagle
+		wire white, hs_n, vs_n;
+		eagle_video video(
+			.clk_sys(clk_sys), .clk_pix(clk_cpu), .reset(~n_reset),
+			.waddr(vram_bram_waddr[13:0]), .wdata(memoryDataOut),
+			.be({~_cpuUDS, ~_cpuLDS}), .we(vram_bram_we),
+			.hblank(v8_hblank), .vblank(v8_vblank),
+			.hsync_n(hs_n), .vsync_n(vs_n), .white(white)
+		);
+		assign v8_hsync = ~hs_n;
+		assign v8_vsync = ~vs_n;
+		assign v8_de = !v8_hblank && !v8_vblank;
+		assign v8_ce_pix = clk_cpu;
+		assign {v8_vga_r, v8_vga_g, v8_vga_b} = {24{white}};
+		assign v8_words_per_line = 11'd32;
+		assign ariel_pixel_addr = 0;
+	end else begin : lc
+		// Historic 16.25 MHz pixel cadence: the sim keeps scanout on clk_sys with a
+		// /2 advance enable (the FPGA now runs the module on a real per-monitor
+		// pixel clock with pix_ce=1 — see rtl/pll_video.v / MacLC.sv). Keeping the
+		// sim on the old grid preserves boot frame counts (screenshot @350 etc).
+		reg sim_pix_ce = 1'b0;
+		always @(posedge clk_sys) sim_pix_ce <= ~sim_pix_ce;
+
+		maclc_v8_video v8_video(
+			.clk_sys(clk_sys),
+			.clk8_en_p(clk8_en_p),
+			.pix_ce(sim_pix_ce),
+			.reset(~n_reset),
+
+			.video_mode(v8_video_mode),
+			.monitor_id(v8_monitor_id),
+			.iie_mode(pvia_ram_config_out[0]),
+
+			.hsync(v8_hsync),
+			.vsync(v8_vsync),
+			.hblank(v8_hblank),
+			.vblank(v8_vblank),
+			.vga_r(v8_vga_r),
+			.vga_g(v8_vga_g),
+			.vga_b(v8_vga_b),
+			.de(v8_de),
+			.ce_pix(v8_ce_pix),  // drives CE_PIXEL so the sim samples one pixel per real pixel-clock
+
+			.palette_addr(ariel_pixel_addr),
+			.palette_data(ariel_palette_data),
+
+			.words_per_line(v8_words_per_line),
+			.vram_raddr(v8_vram_raddr),
+			.vram_rdata(v8_vram_rdata)
+		);
+
+		// On-chip framebuffer (BRAM). Video reads port B (Phase 2); CPU VRAM writes
+		// are mirrored into port A. Single clk_sys domain => coherent. Must match MacLC.sv.
+		wire [17:0] v8_vram_raddr;
+		wire [15:0] v8_vram_rdata;
+
+		vram_bram vram_fb(
+			.a_clk(clk_sys),
+			.b_clk(clk_sys),   // sim: single domain (FPGA: b_clk = pixel clock)
+			.a_addr(vram_bram_waddr),
+			.a_din(memoryDataOut),
+			.a_be({~_cpuUDS, ~_cpuLDS}),
+			.a_we(vram_bram_we),
+			.a_dout(),                 // CPU reads still from SDRAM (dropped later)
+			.b_addr(v8_vram_raddr),    // video scanline prefetch
+			.b_dout(v8_vram_rdata)
+		);
+
+	end
 
 `ifdef SIMULATION
 	// Phase 1 verification: confirm CPU VRAM writes are landing in the BRAM mirror.
@@ -965,6 +985,7 @@ module emu
 	// after the RAM instantiation that produces ram_do_raw.
 	wire [15:0] extra_rom_data_demux;
 	dataController_top #(
+		.EAGLE(EAGLE),
 `ifdef SIM_FLOPPY2
 		.EXT_DRIVE(1),
 `endif

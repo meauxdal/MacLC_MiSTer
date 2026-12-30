@@ -15,7 +15,7 @@
  * for now, it's all very simplified
  */
 
-module scc
+module scc #(parameter PCLK_ZERO_COUNT = 0)
 (
 	input clk,
 	input cep,
@@ -1003,13 +1003,19 @@ module scc
 	 * — that's the documented intentional "no cable" behavior from
 	 * commit a89c671 (docs/bootproblems.md:138-156).
 	 */
+	wire zero_a, zero_b;
+	scc_pclk_timer timer_a(clk, cep, reset_a, PCLK_ZERO_COUNT && wr14_a[1:0] == 3,
+	                       {wr13_a, wr12_a}, zero_a);
+	scc_pclk_timer timer_b(clk, cep, reset_b, PCLK_ZERO_COUNT && wr14_b[1:0] == 3,
+	                       {wr13_b, wr12_b}, zero_b);
+
 	assign rr0_a = { 1'b0,           /* Break/Abort — async: always 0 */
 			 sync_mode_a & eom_latch_a, /* Tx Underrun/EOM — SDLC only (async: 0, as pre-fix) */
 			 rr0_cts_a,             /* CTS */
 			 sync_mode_a & hunt_a,  /* Sync/Hunt — live in sync mode, 0 in async */
 			 rr0_dcd_a,             /* DCD */
 			 tx_empty_gated_a,      /* Tx Empty (true latch, see comment above) */
-			 1'b0,                  /* Zero Count */
+			 zero_a,
 			 (rx_queue_pos_a > 0)   /* Rx Available (true FIFO state) */
 			 };
 
@@ -1027,7 +1033,7 @@ module scc
 			 sync_mode_b & hunt_b,  /* Sync/Hunt — live in sync mode, 0 in async */
 			 rr0_dcd_b,             /* DCD */
 			 tx_empty_gated_b,      /* Tx Empty (true latch, see channel A comment) */
-			 1'b0,                  /* Zero Count */
+			 zero_b,
 			 (rx_queue_pos_b > 0)   /* Rx Available (true FIFO state) */
 			 };
 
@@ -1314,27 +1320,31 @@ end
 	/* Latches close when an enabled IP bit is set and latches
 	 * are currently open
 	 */
-	assign do_latch_a = latch_open_a & (dcd_ip_a | cts_ip_a  /* | cts... */);
-	assign do_latch_b = latch_open_b & (dcd_ip_b /* | cts... */);
+	assign do_latch_a = latch_open_a & (dcd_ip_a | cts_ip_a | (zero_a & wr15_a[1]));
+	assign do_latch_b = latch_open_b & (dcd_ip_b | (zero_b & wr15_b[1]));
+
+	// WR0 is consumed on cen, before the next cep.
+	wire clear_a = PCLK_ZERO_COUNT ? cen && (reset_a || do_extreset_a) : cep && do_extreset_a;
+	wire clear_b = PCLK_ZERO_COUNT ? cen && (reset_b || do_extreset_b) : cep && do_extreset_b;
 
 	/* "Master" interrupt, set when latch close & WR1[0] is set */
 	always@(posedge clk or posedge reset) begin
 		if (reset)
 		  ex_irq_ip_a <= 0;
-		else if(cep) begin
-			if (do_extreset_a)
-			  ex_irq_ip_a <= 0;
-			else if (do_latch_a && wr1_a[0])
+		else if (clear_a)
+		  ex_irq_ip_a <= 0;
+		else if (cep) begin
+			if (do_latch_a && wr1_a[0])
 			  ex_irq_ip_a <= 1;
 		end
 	end
 	always@(posedge clk or posedge reset) begin
 		if (reset)
 		  ex_irq_ip_b <= 0;
-		else if(cep) begin
-			if (do_extreset_b)
-			  ex_irq_ip_b <= 0;
-			else if (do_latch_b && wr1_b[0])
+		else if (clear_b)
+		  ex_irq_ip_b <= 0;
+		else if (cep) begin
+			if (do_latch_b && wr1_b[0])
 			  ex_irq_ip_b <= 1;
 		end
 	end
@@ -1343,20 +1353,20 @@ end
 	always@(posedge clk or posedge reset) begin
 		if (reset)
 		  latch_open_a <= 1;
-		else if(cep) begin
-			if (do_extreset_a)
-			  latch_open_a <= 1;
-			else if (do_latch_a)
+		else if (clear_a)
+		  latch_open_a <= 1;
+		else if (cep) begin
+			if (do_latch_a)
 			  latch_open_a <= 0;
 		end
 	end
 	always@(posedge clk or posedge reset) begin
 		if (reset)
 		  latch_open_b <= 1;
-		else if(cep) begin
-			if (do_extreset_b)
-			  latch_open_b <= 1;
-			else if (do_latch_b)
+		else if (clear_b)
+		  latch_open_b <= 1;
+		else if (cep) begin
+			if (do_latch_b)
 			  latch_open_b <= 0;
 		end
 	end
@@ -1985,4 +1995,20 @@ assign txd_b_out = tx_internal_b;
 	// RTS and CTS are active low
 	assign rts = (rx_queue_pos_a > 0);
 	assign wreq=1;
+endmodule
+
+// The BRG reaches zero twice per output period, every TC + 2 PCLKs.
+module scc_pclk_timer(
+	input clk, cep, reset, enable,
+	input [15:0] tc,
+	output zero
+);
+	reg [16:0] count;
+	assign zero = enable && count == 0;
+	always @(posedge clk) begin
+		if (reset || !enable || (cep && zero))
+			count <= {1'b0, tc} + 17'd1;
+		else if (cep)
+			count <= count - 1'd1;
+	end
 endmodule

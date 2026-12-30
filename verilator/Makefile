@@ -65,6 +65,9 @@ CC_OPT =
 CPU030 ?= obj_cpu030
 TG68K030_SRC = $(CPU030)/TG68K030_Kernel.v $(CPU030)/TG68K_Cache_030.v $(RTL)/tg68k_030/tg68k_030.v
 MC68030_SRC = $(addprefix $(RTL)/cpu/mc68030/mc68030_,pkg.sv ucode_rom.sv pipe_au.sv regfile.sv eu.sv pmmu.sv cache_biu.sv top.sv) $(RTL)/cpu/mc68030_lcii.sv
+ifneq ($(filter classic-startup,$(MAKECMDGOALS)),)
+MACLCII = 1
+endif
 ifdef MACLCII
 V_DEFINE += +define+MACLCII=1 -CFLAGS -DMACLCII
 ifdef TG68K
@@ -92,6 +95,7 @@ V_SRC = \
 	$(RTL)/addrDecoder.v \
 	$(RTL)/dataController_top.sv \
 	$(RTL)/maclc_v8_video.sv \
+	$(RTL)/eagle_video.sv \
 	$(RTL)/vram_bram.sv \
 	$(RTL)/fetch_cache.sv \
 	$(RTL)/ariel_ramdac.sv \
@@ -130,6 +134,12 @@ C_SRC = \
 VOUT = obj_dir/Vemu.cpp
 
 all: $(EXE)
+
+.PHONY: classic-startup
+classic-startup:
+	$(V) --binary --timing -j 6 --top-module classic_startup --Mdir obj_dir_classic \
+		$(filter +define+% -W% -I%,$(V_DEFINE)) --timescale-override 1ps/1ps \
+		$(V_INC) $(V_SRC) classic_startup.sv
 
 $(VOUT): $(V_SRC)  Makefile
 	$V -cc $(V_OPT) -LDFLAGS "$(LDFLAGS) " -exe --trace --Mdir ./obj_dir $(V_DEFINE) $(V_INC) $(TOP) -CFLAGS $(CFLAGS) $(V_SRC) $(C_SRC)
