@@ -15,13 +15,8 @@ https://github.com/BlueSCSI/BlueSCSI-v2/wiki/Toolbox-Developer-Docs.
 This doc specifies the **transport** (how the CDB + data cross the SPI block link)
 and the **enumeration policy** (which files we list and how we mount them).
 
-Status: **core RTL implemented + fit/STA-clean 2026-07-20** (approach (b), §10); HPS
-handler + Mac client still pending. Fit: 507/553 M10K, STA met +0.247 ns (no timing
-delta vs the pre-changer baseline). Command layout and media-change semantics confirmed
-against BlueSCSI firmware (§2.2, §6). A stock Main still returns CHECK for
-`0xD7/0xD8/0xDA` (graceful degradation, §7) — the changer lights up only when the
-Main-fork handler mounts the CD-toolbox slot. OSD `SC4` CD swapping is unchanged; this
-adds the Mac-side path alongside it.
+The core implements shared slot 3. Matching Main support and hardware
+verification are pending. Manual OSD CD swaps still use slot 4.
 
 ---
 
@@ -36,17 +31,15 @@ adds the Mac-side path alongside it.
   forwards `0xD7/D8/DA` blind and the HPS picks the directory — so the folder is a
   pure Main-fork config knob (ini key / core setting), overridable with **no RTL
   change**. Lets the changer point at a specific game-library directory.
-- **Reuse the existing transport, gate it separately.** `cdrom_target` is already the
-  shared `scsi.v` module and already exposes the `tb_*` round-trip ports — today tied
-  off (`ncr5380.sv`: `.tb_mounted(1'b0)`, `.tb_ack(1'b0)`, `TOOLBOX_ENABLE` unset). We
-  turn them on with a **new, distinct parameter `CDCHANGER_ENABLE`** (NOT the disk's
-  `TOOLBOX_ENABLE`, which would also make the CD advertise the file-sharing mode page
-  0x31 and the `0xD0–D5` file ops — wrong device personality). `CDCHANGER_ENABLE`
-  routes only `0xD7/0xD8/0xDA` into the transport FSM.
-- **Dedicated control slot `VD_CD_TOOLBOX = 5` (VDNUM 5→6).** A second control-only
-  hps_io slot, exactly like `VD_TOOLBOX=3` is for the disk. Never a real image; every
-  access is a control op. The CD *data* slot `VD_CDROM=4` is untouched — the disc the
-  guest reads still comes through it.
+- **Shared control slot 3.** Each SCSI target keeps its own transport and
+  buffer. On every slot 3 read and write, LBA bit 31 selects file transfer
+  (0) or CD changer (1). Main must strip the bit before dispatching the
+  local LBAs below. CD image data stays on slot 4.
+- **Announcements.** Send separate UIO_SET_SDSTAT pulses. Send 0x08 once
+  before restoring floppy mounts, even without a CD3 or shared folder.
+  This enables the changer and releases slot 5 for the second floppy.
+  Send 0x88 independently when file transfer is ready. Neither pulse
+  requires an image size. Never intercept slot 5 on this layout.
 - **The switch is an HPS remap of `VD_CDROM`.** `0xD8` does not move disc bytes over
   this transport. It tells the HPS "make image N the CD"; the HPS remaps the
   `VD_CDROM` backing file — the same operation the OSD `Mount CD-ROM` performs —
@@ -213,10 +206,10 @@ Identical FSM to `scsi.v`'s `TBS_IDLE→LOAD→REQ→STAT→LATCH→DATA→RDY`,
 | Level | Add |
 |---|---|
 | `rtl/scsi.v` | new params `CDCHANGER_ENABLE=0`, `TB_ADDRW=8` (CD sets 11 → 4 KB buffer); decode `0xD7/0xD8/0xDA` (10-byte CDBs — extend `cmd_toolbox_op` to `0xDA`) into `cmd_ok` + a `cmd_cdc_*` class driving `phase→PHASE_TB`; gate the `tb_*` FSM + `tb_ready` on `TOOLBOX_ENABLE \|\| CDCHANGER_ENABLE`; `data_len` for `0xD7/0xDA` = latched `tb_len`; multi-sector fetch loop in `TBS_DATA`. **No media-change RTL — `0xD8`'s HPS remap of `VD_CDROM` rides the existing `img_mounted` path (§6).** |
-| `rtl/ncr5380.sv` | on `cdrom_target`: set `.CDCHANGER_ENABLE(1)`; replace the tied-off `tb_*` with real wires to the new slot (`.tb_mounted(cdtb_mounted)`, `.tb_lba(cdtb_lba)`, `.tb_rd`, `.tb_wr`, `.tb_ack(cdtb_ack)`, `.tb_buff_din(cdtb_buff_din)`). |
+| `rtl/ncr5380.sv` | on `cdrom_target`: set `.CDCHANGER_ENABLE(1)`; replace the tied-off `tb_*` with real wires to the shared slot (`.tb_mounted(cdtb_mounted)`, `.tb_lba(cdtb_lba)`, `.tb_rd`, `.tb_wr`, `.tb_ack(cdtb_ack)`, `.tb_buff_din(cdtb_buff_din)`). |
 | `rtl/dataController_top.sv` | pass the 6 `cdtb_*` signals straight through. |
-| `MacLC.sv` | `localparam VD_CD_TOOLBOX=5; VDNUM=6;` wire `sd_lba[5]/sd_rd[5]/sd_wr[5]/sd_buff_din[5]=cdtb_*`, `cdtb_ack=sd_ack[5]`, `cdtb_mounted=img_mounted[5]`. **No CONF_STR mount entry** for slot 5 (control-only, like `VD_TOOLBOX`). |
-| `sys/hps_io.sv` | none beyond the `VDNUM=6` the instantiation already propagates. |
+| `MacLC.sv` | `rtl/maclc_toolbox_slot.sv` routes requests, data and acknowledgements on slot 3. |
+| `sys/hps_io.sv` | Unmodified, VDNUM=10. |
 
 `sd_buff_addr/dout/wr` are global hps_io outputs already wired; the CD-changer buffer
 self-gates its HPS writes on `cdtb_ack`, mirroring the disk Toolbox buffer.
@@ -275,18 +268,15 @@ volume (or delay) before launching the game.
 
 ## 7. Graceful degradation (stock Main, no CD folder)
 
-Mirror `BLUESCSI_CORE_HPS_CONTRACT.md` §4a:
-- `cdtb_ready` latches from `img_mounted[VD_CD_TOOLBOX]`. Stock Main never mounts slot
-  5 ⇒ `cdtb_ready=0` ⇒ `0xD7/0xD8/0xDA` fall out of `cmd_ok` ⇒ CHECK. The client sees
-  no CD changer; nothing hangs.
+- Without 0x08, changer commands return CHECK and slot 5 mounts are ignored.
 - **OSD CD swapping is unaffected** either way — it runs through `VD_CDROM`, which this
   feature never touches.
 - The `0xB5` signature (belt-and-suspenders) stops a blank block being read as a real
-  status/length if slot 5 is ever mounted against a non-handler HPS.
+  status/length if slot 3 is ever mounted against a non-handler HPS.
 
 ## 8. HPS obligations (Main fork, `add-bluescsi-toolbox-for-MacLC`, `maclc_cd`)
 
-On the `VD_CD_TOOLBOX` slot poll loop:
+For slot 3 requests with LBA bit 31 set, after stripping the bit:
 - **write @ LBA 0** → parse `buffer[0..9]` as the CDB, dispatch:
   - `0xDA` → stage `{status=GOOD, [1]=0xB5, len=1}` + a 1-byte count.
   - `0xD7` → enumerate the configured CD folder (default `CD3/`) per §3, stage

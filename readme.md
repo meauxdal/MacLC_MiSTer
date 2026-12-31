@@ -63,10 +63,10 @@ Main (file transfer, PRAM, CD swapping), and the guest never sees them:
 | `HDD 1` | **1** | Secondary hard disk |
 | `CD` | **3** | CD-ROM drive |
 | `Advanced > PRAM` | — | PRAM/NVRAM save image (host channel) |
-| *(no OSD entry)* | — | BlueSCSI Toolbox shared folder (host channel) |
-| *(no OSD entry)* | — | BlueSCSI Toolbox CD changer control (host channel) |
+| *(no OSD entry)* | - | BlueSCSI file transfer and CD changer control (slot 3) |
 
-The two host channels without an OSD entry are mounted automatically by Main (see [MiSTer Main](#mister-main-version)); on an older Main they stay unmounted and the features that use them degrade gracefully.
+Main announces the services independently. Older Main versions can still
+provide file transfer while the changer and second floppy stay disabled.
 
 The Toolbox file-transfer commands are answered by the **SCSI ID 0** target and the
 CD changer commands by the **ID 3** target — clients find them by INQUIRY, not by ID.
@@ -138,14 +138,12 @@ This needs Main 2026-10-10 or newer — see [MiSTer Main](#mister-main-version).
 
 To use CD Swapping via BlueSCSI toolbox, Create a folder in `/media/fat/games/MacLC` called `CD3` and place CD images into that folder.
 
-This needs Main 2026-10-10 or newer — see [MiSTer Main](#mister-main-version).
-
-Note- this has not been fully tested yet.
-
+Guest-side swapping requires Main support for the shared slot 3 protocol.
+You can still select a CD from the OSD without it.
 
 ## MiSTer Main version
 
-File transfer, CUE/BIN and CHD CD images, CD swapping and Ethernet need support in MiSTer's main executable. That support is upstream and ships in the official Main from **MiSTer_20261010** onward, so `update_all` or the standard updater is all you need — no custom binary. With an older Main the core still boots and runs; those features are simply unavailable.
+File transfer, CUE/BIN and CHD CD images and Ethernet need support in MiSTer's main executable. That support is upstream and ships in the official Main from **MiSTer_20261010** onward, so `update_all` or the standard updater is all you need — no custom binary. With an older Main the core still boots and runs; those features are simply unavailable.
 
 ## Floppy disk support
 
@@ -186,7 +184,7 @@ The natural flow is the real-Mac one:
   copes, but may complain — real Macs never experience this (their drives only eject
   under software control), so prefer the eject-first flow.
 
-The LC could be ordered with a second internal SuperDrive in place of its hard disk, so the core has both: **3.5" 1** and **3.5" 2**. Both read and write every supported format, and the SCSI hard disks stay available. The Apple IIe Card sees both as SmartPort drives. The second drive needs a Main_MiSTer that knows slot 10; with an older one, picking a disk for it replaces the image on SCSI ID 0. The LC II had one floppy connector, so its build has one drive.
+The LC could be ordered with a second internal SuperDrive in place of its hard disk, so the core has both: **3.5" 1** and **3.5" 2**. Both read and write every supported format, and the SCSI hard disks stay available. The Apple IIe Card sees both as SmartPort drives. The second drive appears when Main announces the shared Toolbox protocol. It now uses slot 5. Reselect any image previously saved on slot 10. The LC II had one floppy connector, so its build has one drive.
 
 ### Booting from a floppy
 

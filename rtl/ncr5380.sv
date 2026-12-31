@@ -801,16 +801,10 @@ module ncr5380
 		.sd_buff_addr_hi( sd_buff_addr_hi ),
 		.sd_buff_dout( sd_buff_dout ),
 		.sd_buff_din( cd_sd_buff_din ),
-		// Frame sd_buff_wr by EITHER slot session that fills a buffer inside this
-		// target: cd_io_ack (CD-ROM/CD-audio, slot VD_CDROM) OR cdtb_ack (CD Changer
-		// tb round-trip, slot VD_CD_TOOLBOX). Without the cdtb_ack term every slot-5
-		// fill strobe was blanked, so the tb buffer (tb_hps_wr = sd_buff_wr & tb_ack)
-		// never captured the HPS status/data block -> the core read back its own CDB
-		// -> signature 0x00 != 0xB5 -> boxes. The two slots are serviced disjointly
-		// (one HPS session at a time), so the OR never double-frames. (2026-07-21)
+		// Both CD image and changer transfers fill buffers in this target.
 		.sd_buff_wr( sd_buff_wr & (cd_io_ack | cdtb_ack) ),
 
-		// BlueSCSI Toolbox CD Changer transport (0xD7/D8/DA) -> slot VD_CD_TOOLBOX.
+		// BlueSCSI Toolbox CD Changer transport (0xD7/D8/DA).
 		.tb_mounted ( cdtb_mounted ),
 		.tb_lba     ( cdtb_lba ),
 		.tb_rd      ( cdtb_rd ),

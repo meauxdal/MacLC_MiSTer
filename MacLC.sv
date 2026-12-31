@@ -106,9 +106,8 @@ module emu
 		"MACLC;UART57600:115200,MIDI;",
 `endif
 `ifdef MACLC_FLOPPY2
-		// Slot 10 needs an updated Main: an older one reads S10 as slot 1
 		"S6,DSKIM*DC*MO*PO ,3.5\" 1;",
-		"S10,DSKIM*DC*MO*PO ,3.5\" 2;",
+		"H5S5,DSKIM*DC*MO*PO ,3.5\" 2;",
 `else
 		"S6,DSKIM*DC*MO*PO ,3.5\";",
 `endif
@@ -319,27 +318,20 @@ module emu
 
 	localparam SCSI_DEVS = 2;          // SCSI block devices -> hps_io slots 0,1
 	localparam VD_PRAM    = 2;         // PRAM NVRAM save image -> hps_io slot 2
-	localparam VD_TOOLBOX = 3;         // BlueSCSI Toolbox shared folder -> hps_io slot 3
+	localparam VD_TOOLBOX = 3;         // BlueSCSI file transfer and CD changer
 	localparam VD_CDROM   = 4;         // CD-ROM image (SCSI ID 3) -> hps_io slot 4
-	localparam VD_CD_TOOLBOX = 5;      // BlueSCSI Toolbox CD Changer control -> hps_io slot 5
-	// Phase 1 (2026-09-14): floppies became block devices. They take NEW
-	// indices deliberately — every device above keeps the slot it already
-	// had, so a user's saved mounts (config/MacLC.sN) still resolve after the
-	// upgrade. Do not renumber these to "tidy up".
+	localparam VD_FLOPPY_EXT = 5;      // second 3.5 floppy
 	localparam VD_FLOPPY_INT = 6;      // first 3.5 floppy
 	localparam VD_SPARE   = 7;         // unused: shares bit 7 with read-only
 	localparam VD_IIE_DRIVE1 = 8;      // IIe card external 5.25 WOZ, drive 1
 	localparam VD_IIE_DRIVE2 = 9;      // IIe card external 5.25 WOZ, drive 2
-	localparam VD_FLOPPY_EXT = 10;     // second 3.5 floppy
-	localparam VDNUM      = 11;        // total hps_io block devices
+	localparam VDNUM      = 10;
 
 	// THE MOUNT WORD. Main's generic mount notice is ONE BYTE, (1 << index)
 	// | 0x80 if read-only, so slot 8 and up truncate to 0 and hps_io takes a
 	// 0 as img_mounted[0], a false mount of SCSI ID 0. An updated Main sends
 	// slots 8 and up as a 16-bit word, which unmodified hps_io decodes. An
-	// older Main still sends the byte: slots 8 to 10 then never mount, and
-	// mounting one remounts SCSI ID 0. Slot 10 also needs a Main that reads
-	// two-digit slots: an older one takes S10 for slot 1, SCSI ID 1.
+	// older Main can remount SCSI ID 0 when mounting slot 8 or 9.
 	// Bit 7 is both slot 7 and the read-only flag, so a read-only mount of
 	// any slot also raises img_mounted[7], and slot 7 itself can never be
 	// mounted writable. Slot 7 therefore stays empty (VD_SPARE, tied off).
@@ -389,32 +381,23 @@ module emu
 	assign sd_buff_din[0] = scsi_buff_din[0];
 	assign sd_buff_din[1] = scsi_buff_din[1];
 
-	// BlueSCSI Toolbox dedicated slot (3): isolated block device driven by the
-	// primary SCSI target through dataController. Inert until the HPS mounts a
-	// shared folder there (tb_mounted) and the Main handler answers — see
-	// docs/BLUESCSI_CORE_HPS_CONTRACT.md §4a (graceful degradation).
-	wire [31:0] tb_lba;
-	wire        tb_rd, tb_wr;
-	wire [15:0] tb_buff_din;
-	assign sd_lba[VD_TOOLBOX]      = tb_lba;
-	assign sd_rd [VD_TOOLBOX]      = tb_rd;
-	assign sd_wr [VD_TOOLBOX]      = tb_wr;
-	assign sd_buff_din[VD_TOOLBOX] = tb_buff_din;
-	wire        tb_ack     = sd_ack[VD_TOOLBOX];
-	wire        tb_mounted = img_mounted[VD_TOOLBOX];
+	wire [31:0] tb_lba, cdtb_lba;
+	wire [15:0] tb_buff_din, cdtb_buff_din;
+	wire tb_rd, tb_wr, tb_ack, tb_mounted;
+	wire cdtb_rd, cdtb_wr, cdtb_ack, cdtb_mounted;
+	wire ext_floppy_ready;
 
-	// BlueSCSI Toolbox CD Changer control slot (5): control-only round-trip for
-	// the CD target's 0xD7/D8/DA. No CONF_STR mount entry — the Main fork mounts
-	// it when the CD-folder handler is active. docs/BLUESCSI_CD_CHANGER_CONTRACT.md
-	wire [31:0] cdtb_lba;
-	wire        cdtb_rd, cdtb_wr;
-	wire [15:0] cdtb_buff_din;
-	assign sd_lba[VD_CD_TOOLBOX]      = cdtb_lba;
-	assign sd_rd [VD_CD_TOOLBOX]      = cdtb_rd;
-	assign sd_wr [VD_CD_TOOLBOX]      = cdtb_wr;
-	assign sd_buff_din[VD_CD_TOOLBOX] = cdtb_buff_din;
-	wire        cdtb_ack     = sd_ack[VD_CD_TOOLBOX];
-	wire        cdtb_mounted = img_mounted[VD_CD_TOOLBOX];
+	maclc_toolbox_slot toolbox (
+		.clk(clk_sys),
+		.mounted(img_mounted[VD_TOOLBOX]), .readonly(img_readonly),
+		.lba(sd_lba[VD_TOOLBOX]), .rd(sd_rd[VD_TOOLBOX]), .wr(sd_wr[VD_TOOLBOX]),
+		.ack(sd_ack[VD_TOOLBOX]), .buff_din(sd_buff_din[VD_TOOLBOX]),
+		.tb_mounted(tb_mounted), .tb_lba(tb_lba), .tb_rd(tb_rd), .tb_wr(tb_wr),
+		.tb_ack(tb_ack), .tb_buff_din(tb_buff_din),
+		.cdtb_mounted(cdtb_mounted), .cdtb_lba(cdtb_lba), .cdtb_rd(cdtb_rd), .cdtb_wr(cdtb_wr),
+		.cdtb_ack(cdtb_ack), .cdtb_buff_din(cdtb_buff_din),
+		.ext_floppy_ready(ext_floppy_ready)
+	);
 
 	// CD-ROM (SCSI ID 3) dedicated slot (4): read-only block device driven by
 	// the cdrom target through dataController. cd_wr is tied off — the target
@@ -727,8 +710,9 @@ module emu
 		.buttons(buttons),
 		.status(status),
 		// Menumask: 0 = no pending changes; 1 = MT32-pi off; 2 = Munt ROM
-		// hidden (off or FluidSynth); 3 = SoundFont hidden (off or Munt); 4 = drive 2 hidden.
-		.status_menumask({11'd0, ~iie_two_drives, status[24] | ~status[26], status[24] | status[26], status[24], osd_pending}),
+		// hidden (off or FluidSynth); 3 = SoundFont hidden (off or Munt); 4 = IIe drive 2 hidden.
+		// Bit 5 stays high until Main releases slot 5 for the second Mac drive.
+		.status_menumask({10'd0, ~ext_floppy_ready, ~iie_two_drives, status[24] | ~status[26], status[24] | status[26], status[24], osd_pending}),
 
 		// MT32-pi "Show Info = Yes" OSD popup (CONF_STR "I," strings, 1-based)
 		.info_req(mt32_info_req),
@@ -2927,7 +2911,7 @@ module emu
 		.sd_buff_din(scsi_buff_din),
 		.sd_buff_wr(sd_buff_wr),
 
-		// BlueSCSI Toolbox dedicated transport (slot VD_TOOLBOX).
+		// BlueSCSI Toolbox file transfer.
 		.tb_mounted(tb_mounted),
 		.tb_lba(tb_lba),
 		.tb_rd(tb_rd),
@@ -2935,7 +2919,7 @@ module emu
 		.tb_ack(tb_ack),
 		.tb_buff_din(tb_buff_din),
 
-		// BlueSCSI Toolbox CD Changer transport (slot VD_CD_TOOLBOX).
+		// BlueSCSI Toolbox CD changer.
 		.cdtb_mounted(cdtb_mounted),
 		.cdtb_lba(cdtb_lba),
 		.cdtb_rd(cdtb_rd),
@@ -3041,7 +3025,8 @@ module emu
 				floppy_slot #(.BASE_WORD(BASE)) slot
 				(
 					.clk(clk_sys), .reset(!pll_locked_s),
-					.img_mounted(img_mounted[SLOT]), .img_size(img_size),
+					.img_mounted(img_mounted[SLOT] && (fd == 0 || ext_floppy_ready)),
+					.img_size(img_size),
 					.img_readonly(img_readonly), .write_enable(floppy_write),
 					.sd_lba(sd_lba[SLOT]), .sd_rd(sd_rd[SLOT]), .sd_wr(sd_wr[SLOT]),
 					.sd_ack(sd_ack[SLOT]), .sd_buff_addr(sd_buff_addr),

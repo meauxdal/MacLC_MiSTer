@@ -17,9 +17,9 @@ this. This contract covers M1+ (the filesystem ops `0xD0/D1/D2/D3/D4/D5`).
 
 ## 1. Architecture (decided)
 
-- **Dedicated, isolated VD slot.** A new hps_io block-device slot
-  `VD_TOOLBOX = 3` (VDNUM 3 → 4). The disk read/write path is **not touched** —
-  zero regression risk to the (hard-won) disk I/O.
+- **Shared Toolbox slot 3.** File operations use LBAs with bit 31 clear.
+  See [CD changer](BLUESCSI_CD_CHANGER_CONTRACT.md#1-architecture-decided)
+  for the other service and the two independent mount announcements.
 - **Primary target only.** The Toolbox transport + buffer live in `rtl/scsi.v`,
   enabled by a new `parameter TOOLBOX_ENABLE` that is set **only on the primary
   (boot) target — ID 0** (`i==0` in the ncr5380 generate loop, `scsi #(.ID(i))`;
@@ -42,7 +42,7 @@ A single (non-array) Toolbox block interface threaded up to slot 3:
 | `rtl/scsi.v` | params `TOOLBOX_ENABLE`; ports `tb_lba[31:0]` (o), `tb_rd` (o), `tb_wr` (o), `tb_ack` (i), `tb_mounted` (i), `tb_buff_din[15:0]` (o). Shares the existing `sd_buff_addr/sd_buff_dout/sd_buff_wr` inputs. A 512-byte `scsi_dpram` toolbox buffer (only generated when `TOOLBOX_ENABLE`). |
 | `rtl/ncr5380.sv` | same 5 ports (single, not `[DEVS]`); connect to the `target` instance **only when `i==0`** (else tie `tb_rd/tb_wr=0`). `tb_ack` gated by `target_bsy[0]` like the disk `io_ack`. |
 | `rtl/dataController_top.sv` | pass the 5 ports straight through. |
-| `MacLC.sv` | `VD_TOOLBOX=3`, `VDNUM=4`; `assign sd_lba[3]=tb_lba; sd_rd[3]=tb_rd; sd_wr[3]=tb_wr; tb_ack=sd_ack[3]; tb_mounted=img_mounted[3]; sd_buff_din[3]=tb_buff_din;`. **No CONF_STR mount entry for the slot until Main lands** (see §4a). |
+| `MacLC.sv` | `rtl/maclc_toolbox_slot.sv` routes the selected target through slot 3. |
 | `sys/hps_io.sv` | none beyond the `VDNUM=4` the instantiation already propagates. |
 
 `sd_buff_addr/dout/wr` are global hps_io outputs already wired in; the Toolbox
@@ -108,9 +108,9 @@ shared folder). Guarantees:
    engages on the page-0x31 advert *alone*, then **hangs the app on close** when the
    file ops return CHECK. So detection must be gated on `tb_ready` too — see point 3.)
 3. **No hang, no garbage — gate on `tb_ready`.** Latch `tb_ready` from
-   `tb_mounted` (`img_mounted[VD_TOOLBOX]`). `mode_sense_p31`, `cmd_tb_devinfo`,
+   `tb_mounted` (`img_mounted[VD_TOOLBOX] && img_readonly`). `mode_sense_p31`, `cmd_tb_devinfo`,
    `cmd_tb_debug` and the round-trip (TB_REQ/TB_STAT, via `cmd_tb_fs_in`) are all
-   qualified by `tb_ready`. With a stock HPS and no shared folder the slot is never
+   qualified by `tb_ready`. Without a shared folder the file service is never
    mounted → `tb_ready=0` → page 0x31 returns the **default** mode page and
    `0xD9`/`0xD6`/`0xD0–0xD5` fall out of `cmd_ok` (CHECK), so the client never
    detects a Toolbox device at all — no UI, no transfer attempt, no hang.
