@@ -188,6 +188,7 @@ module emu
 		"P4-;",
 		"P4SC2,NVR,PRAM;",
 		"P4R6,Clear PRAM and reset;",
+		"P4-;",
 		"P4R5,Interrupt (NMI);",
 `ifndef MACLC_NO_CDROM
 		"P4-;",
